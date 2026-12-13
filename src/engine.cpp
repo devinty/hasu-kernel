@@ -218,10 +218,16 @@ static std::vector<int> distribute(const std::vector<int> &weights, int total) {
 }
 
 Json quotas(const Json &request) {
-    auto total = request.at("total").get<int>();
+    auto total = bounded_integer(request.at("total"), 0, 1000000);
     auto mode = request.value("mode", std::string("weighted"));
-    if (mode == "weighted")
-        return distribute(request.at("weights").get<std::vector<int>>(), total);
+    if (mode == "weighted") {
+        const auto &input = request.at("weights");
+        require(input.is_array() && input.size() <= 10000, "invalid weights");
+        std::vector<int> weights;
+        for (const auto &value : input)
+            weights.push_back(bounded_integer(value, 0, 10000));
+        return distribute(weights, total);
+    }
     const auto &groups = request.at("groups");
     require(groups.is_array() && groups.size() <= 10000 && total >= 0 && total <= 1000000, "invalid quota groups");
     if (mode == "equal")
@@ -230,7 +236,7 @@ Json quotas(const Json &request) {
     int sum = 0;
     for (const auto &group : groups) {
         if (mode == "manual") {
-            auto value = group.at("quota").get<int>();
+            auto value = bounded_integer(group.at("quota"), 0, total);
             require(value >= 0 && value <= total, "invalid manual quota");
             require(value <= total - sum, "manual quotas exceed total");
             sum += value;
@@ -239,7 +245,7 @@ Json quotas(const Json &request) {
             require(mode == "range", "unknown quota mode");
             const auto &range = group.at("weightRange");
             require(range.is_array() && range.size() == 2, "invalid range");
-            auto low = range[0].get<int>(), high = range[1].get<int>();
+            auto low = bounded_integer(range[0], 0, 10000), high = bounded_integer(range[1], 0, 10000);
             require(low >= 0 && high >= low && high <= 10000, "invalid range bounds");
             sum += low;
             values.push_back(low);

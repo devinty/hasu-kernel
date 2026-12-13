@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(KernelConsumer LANGUAGES C)
+find_package(HasuKernel 0.1 REQUIRED CONFIG)
+add_executable(kernel_consumer main.c)
+target_link_libraries(kernel_consumer PRIVATE Hasu::Kernel)
+enable_testing()
+add_test(NAME installed_c_api COMMAND kernel_consumer)

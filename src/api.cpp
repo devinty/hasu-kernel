@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string_view>
 
 struct hasu_workspace {
@@ -83,21 +84,33 @@ void initialize(sqlite3 *db) {
     Statement version(db, "PRAGMA user_version");
     id.row();
     version.row();
-    if (id.integer(0) == 1212240725 && version.integer(0) == 1) {
+    const auto appId = id.integer(0);
+    const auto schema = version.integer(0);
+    if (appId == 1212240725 && schema == 2) {
         transaction.commit();
         return;
     }
-    Statement objects(db, "SELECT count(*) FROM sqlite_schema");
-    objects.row();
-    if (id.integer(0) != 0 || version.integer(0) != 0 || objects.integer(0) != 0)
+    if (appId == 0 && schema == 0) {
+        Statement objects(db, "SELECT count(*) FROM sqlite_schema");
+        objects.row();
+        if (objects.integer(0) != 0)
+            throw Failure(HASU_CONFLICT, "unknown workspace format");
+        exec(db, "CREATE TABLE question (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, projection TEXT NOT NULL, context TEXT NOT NULL);"
+                 "CREATE TABLE profile (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);"
+                 "CREATE TABLE session (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, result TEXT, responses TEXT);"
+                 "CREATE TABLE review (question INTEGER PRIMARY KEY REFERENCES question(id), payload TEXT NOT NULL);"
+                 "CREATE TABLE concept (first INTEGER REFERENCES question(id), second INTEGER REFERENCES question(id),"
+                 "PRIMARY KEY(first, second), CHECK(first < second));"
+                 "PRAGMA application_id=1212240725;");
+    } else if (appId != 1212240725 || schema != 1) {
         throw Failure(HASU_CONFLICT, "unknown workspace format or schema version");
-    exec(db, "CREATE TABLE question (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, projection TEXT NOT NULL, context TEXT NOT NULL);"
-             "CREATE TABLE profile (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);"
-             "CREATE TABLE session (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, result TEXT, responses TEXT);"
-             "CREATE TABLE review (question INTEGER PRIMARY KEY REFERENCES question(id), payload TEXT NOT NULL);"
-             "CREATE TABLE concept (first INTEGER REFERENCES question(id), second INTEGER REFERENCES question(id),"
-             "PRIMARY KEY(first, second), CHECK(first < second));"
-             "PRAGMA application_id=1212240725; PRAGMA user_version=1;");
+    }
+    exec(db, "ALTER TABLE session ADD COLUMN completion_order INTEGER;"
+             "UPDATE session SET completion_order=id WHERE result IS NOT NULL;"
+             "CREATE UNIQUE INDEX session_completion_order ON session(completion_order) WHERE completion_order IS NOT NULL;"
+             "CREATE INDEX session_chronology ON session(json_extract(result,'$.completedAt'),completion_order)"
+             " WHERE result IS NOT NULL;"
+             "PRAGMA user_version=2;");
     transaction.commit();
 }
 
@@ -161,10 +174,14 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress) 
             if (node.contains("questions")) {
                 visit(visit, node.at("questions"), inherited, depth + 1);
             } else {
+                bool collection = false;
                 for (const auto &child : node) {
-                    if (child.is_object() || child.is_array())
+                    if (child.is_object() || child.is_array()) {
+                        collection = true;
                         visit(visit, child, inherited, depth + 1);
+                    }
                 }
+                require(collection, "expected a question or collection");
             }
             return;
         }
@@ -221,40 +238,97 @@ Json group_counts(const Json &groups, const std::string &mode, int total) {
 Json portable_settings(const Json &profile) {
     require(profile.at("format") == "fancy.ai-exam-profile" && profile.at("schemaVersion") == 1,
             "unsupported portable profile format");
-    require(!profile.value("archived", false), "profile is archived");
-    int count = profile.at("count").get<int>();
+    require(!profile.contains("archived") || profile.at("archived").is_boolean(), "invalid archive flag");
+    int count = bounded_integer(profile.at("count"), 1, 10000);
     Json settings = {{"count", count}, {"groups", Json::array()}, {"mode", "manual"},
                      {"types", profile.at("types")}, {"marking", profile.at("marking")}};
+    require(settings.at("marking").is_object(), "invalid profile marking");
+    require(settings.at("types").is_array() && !settings.at("types").empty(), "profile needs response types");
     auto exam = profile.value("bankExam", std::string());
     if (!exam.empty())
         settings["exam"] = exam;
     settings["marking"]["profileScoring"] = true;
     settings["marking"]["domains"] = Json::object();
     const auto &domains = profile.at("domains");
+    require(domains.is_array() && !domains.empty(), "expected profile domains");
     auto counts = group_counts(domains, profile.at("domainMode").get<std::string>(), count);
+    std::set<std::string> domainLabels;
     for (size_t i = 0; i < domains.size(); ++i) {
         const auto &domain = domains[i];
         auto name = domain.value("bankLabel", std::string());
         if (name.empty())
             name = domain.at("name").get<std::string>();
         auto allocation = counts[i].get<int>();
-        if (domain.contains("marking") && domain.at("marking").is_object())
+        require(!name.empty() && domainLabels.insert(name).second, "empty or duplicate domain name");
+        if (domain.contains("marking") && !domain.at("marking").is_null())
             settings["marking"]["domains"][name] = domain.at("marking");
         auto mode = domain.value("moduleMode", std::string("off"));
         if (mode == "off") {
             settings["groups"].push_back({{"section", name}, {"quota", allocation}});
         } else {
             const auto &modules = domain.at("modules");
+            require(modules.is_array() && !modules.empty(), "expected profile modules");
             auto moduleCounts = group_counts(modules, mode, allocation);
+            std::set<std::string> moduleLabels;
             for (size_t j = 0; j < modules.size(); ++j) {
                 auto topic = modules[j].value("bankLabel", std::string());
                 if (topic.empty())
                     topic = modules[j].at("name").get<std::string>();
+                require(!topic.empty() && moduleLabels.insert(topic).second, "empty or duplicate module name");
                 settings["groups"].push_back({{"section", name}, {"topic", topic}, {"quota", moduleCounts[j]}});
             }
         }
     }
     return settings;
+}
+
+void validate_marking(const Json &rule, bool domainsAllowed) {
+    require(rule.is_object(), "marking must be an object");
+    for (const auto *field : {"correct", "wrong", "blank", "selectionPenalty"}) {
+        if (!rule.contains(field))
+            continue;
+        const auto &value = rule.at(field);
+        require(value.is_number() && std::isfinite(value.get<double>()) && value >= 0,
+                "marking values must be finite and nonnegative");
+    }
+    for (const auto *field : {"partial", "profileScoring"})
+        require(!rule.contains(field) || rule.at(field).is_boolean(), "invalid marking flag");
+    if (rule.contains("domains")) {
+        const auto &domains = rule.at("domains");
+        require(domainsAllowed && domains.is_object(), "invalid domain marking rules");
+        for (const auto &domain : domains)
+            validate_marking(domain, false);
+    }
+}
+
+void validate_settings(const Json &settings) {
+    require(settings.is_object(), "exam settings must be an object");
+    const auto count = bounded_integer(settings.value("count", Json(1)), 1, 10000);
+    for (const auto *field : {"exam", "section", "topic"})
+        require(!settings.contains(field) || settings.at(field).is_string(), "invalid exam filter");
+    require(!settings.contains("adaptive") || settings.at("adaptive").is_boolean(), "invalid adaptive flag");
+    const auto types = settings.value("types", Json::array());
+    require(types.is_array(), "types must be an array");
+    for (const auto &type : types)
+        require(type == "choice" || type == "truefalse" || type == "numerical" ||
+                type == "fill" || type == "descriptive", "unknown response type");
+    validate_marking(settings.value("marking", Json::object()), true);
+    if (!settings.contains("groups")) {
+        require(!settings.contains("mode"), "allocation mode requires groups");
+        return;
+    }
+    const auto &groups = settings.at("groups");
+    require(groups.is_array() && !groups.empty(), "expected allocation groups");
+    for (const auto &group : groups) {
+        require(group.is_object(), "invalid allocation group");
+        for (const auto *field : {"section", "topic"})
+            require(!group.contains(field) || group.at(field).is_string(), "invalid group filter");
+    }
+    auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
+    int sum = 0;
+    for (const auto &value : counts)
+        sum += value.get<int>();
+    require(sum == count, "blueprint did not allocate all questions");
 }
 
 Json start(sqlite3 *db, const Json &request, const Progress &progress) {
@@ -267,10 +341,12 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
         settings = read.json(0);
     }
     auto savedSettings = settings;
-    if (settings.contains("format"))
+    if (settings.contains("format")) {
+        require(!settings.value("archived", false), "profile is archived");
         settings = portable_settings(settings);
+    }
+    validate_settings(settings);
     int count = settings.value("count", 1);
-    require(count > 0 && count <= 10000, "exam count out of range");
     auto rows = bank(db, progress, true);
     auto types = settings.value("types", Json::array());
     require(types.is_array(), "types must be an array");
@@ -284,7 +360,7 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
     });
     rows.erase(excluded, rows.end());
     if (settings.value("adaptive", false)) {
-        Statement wrong(db, "SELECT snapshot,result FROM session WHERE result IS NOT NULL ORDER BY id");
+        Statement wrong(db, "SELECT snapshot,result FROM session WHERE result IS NOT NULL ORDER BY json_extract(result,'$.completedAt'),completion_order");
         std::map<int64_t, int> priority;
         while (wrong.row()) {
             auto snapshot = wrong.json(0);
@@ -352,7 +428,7 @@ Json session(sqlite3 *db, const Json &request, bool complete) {
     auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     result["completedAt"] = now;
-    Statement save(db, "UPDATE session SET result=?,responses=? WHERE id=?");
+    Statement save(db, "UPDATE session SET result=?,responses=?,completion_order=(SELECT coalesce(max(completion_order),0)+1 FROM session WHERE completion_order IS NOT NULL) WHERE id=?");
     save.bind(1, result.dump());
     save.bind(2, responses.dump());
     save.bind(3, id);
@@ -366,7 +442,7 @@ Json history(sqlite3 *db, const Progress &progress) {
     auto total = count.integer(0);
     progress.report(0, total);
     Json output = Json::array();
-    Statement read(db, "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL ORDER BY id");
+    Statement read(db, "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL ORDER BY json_extract(result,'$.completedAt'),completion_order");
     while (read.row()) {
         auto snapshot = read.json(3);
         output.push_back({{"session", read.integer(0)}, {"result", read.json(1)}, {"responses", read.json(2)},
@@ -422,6 +498,13 @@ Json analytics(sqlite3 *db, const Progress &progress) {
 }
 
 Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progress &progress) {
+    if (op == "workspace.summary") {
+        Statement count(db, "SELECT count(*) FROM question");
+        count.row();
+        Statement latest(db, "SELECT result FROM session WHERE result IS NOT NULL "
+                             "ORDER BY json_extract(result,'$.completedAt') DESC,completion_order DESC LIMIT 1");
+        return {{"questionCount", count.integer(0)}, {"lastResult", latest.row() ? latest.json(0) : Json(nullptr)}};
+    }
     if (op == "question.import")
         return import_questions(db, request, progress);
     if (op == "question.list")
@@ -448,7 +531,12 @@ Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progr
     }
     if (op == "profile.save") {
         auto id = request.at("id").get<std::string>();
-        require(!id.empty(), "profile id cannot be empty");
+        require(id.find_first_not_of(" \t\r\n") != std::string::npos, "profile id cannot be empty");
+        require(!request.contains("profile"), "profiles cannot reference other profiles");
+        if (request.contains("format"))
+            validate_settings(portable_settings(request));
+        else
+            validate_settings(request);
         Statement save(db, "INSERT INTO profile(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload");
         save.bind(1, id);
         save.bind(2, request.dump());

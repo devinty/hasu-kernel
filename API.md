@@ -10,15 +10,16 @@ The optional progress callback runs synchronously on the calling thread and rece
 
 | Operation | Request and response |
 | --- | --- |
+| workspace.summary | Returns questionCount and lastResult, which is null until a session completes. |
 | question.import | A question object, nested bank, array, JSON Lines or header CSV. Returns an object with added count. A question needs a nonempty prompt. Canonical fields include type, choices, correct, exam, section, topic, scenario, rubric, tolerance, negativeMark and maxMarks. See src/import.cpp for recognized aliases. |
 | question.list | Ordered objects with a workspace-local integer row and the original question value. Original IDs and unknown fields survive. |
 | question.export | Portable questions collection. Preserves row order, original record values and array ordering. Context wrappers carry inherited labels and scenarios. JSON lexical formatting can change. CSV source cells are recorded as strings. |
-| profile.save / profile.list | Save the supplied profile by nonempty string id, replacing the existing profile for that ID. List profiles in ID order. Native profiles store exam.start settings. Portable fancy.ai schema 1 profiles project domain/module quotas, bank aliases, response types and marking at exam start. |
+| profile.save / profile.list | Validate the supported exam settings before saving under a nonempty string id. Invalid updates preserve the previous profile. List profiles in ID order. Native profiles store exam.start settings. Portable fancy.ai schema 1 profiles project domain/module quotas, bank aliases, response types and marking at exam start. |
 | blueprint.allocate | total plus mode. Weighted uses weights. Equal, manual and range use groups. Manual reads quota. Range reads weightRange as two basis-point bounds. Returns ordered counts. Ties go to the earlier group. |
 | exam.start | Optional count (default 1), exam, section, topic, types, groups, mode, adaptive and marking. A profile string selects saved settings. Groups may filter section and topic. Native filters use exact labels. Selection follows bank order unless adaptive. An underfilled allocation fails. Returns session ID and learner-facing questions with prompt, type, choices, multiple and available context. |
 | exam.complete | session ID and ordered responses, one per item. Returns and persists the result. A second submission conflicts. |
 | exam.result | session ID yields completed and, when complete, result. |
-| attempt.history | Completed session IDs, results, question row IDs and responses. |
+| attempt.history | Completed session IDs, results, question row IDs and responses in completion-time order. Completion sequence breaks equal timestamps. Legacy ties use session order. |
 | learning.analytics | Graded and correct counts, attempted rows, confidence bins, count of rows with at least two qualifying consecutive successes, and retention evidence from same-row responses at least 24 hours apart. Adaptive ordering prioritizes latest mistakes, unseen questions, then latest correct questions. |
 | review.schedule / review.record | Apply SM-2 using rating (Again, Hard, Good or Easy) and now in epoch milliseconds. Schedule accepts previous state. Record uses row ID, reads previous state and persists the next state. Intervals use UTC days. |
 | concept.link / concept.list / concept.exact | Link two different workspace row IDs via first and second. List links in row order. Exact lookup returns same-classification groups based on delivered content and answer text, independent of choice order. |

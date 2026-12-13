@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+if(NOT @BUILD_SHARED_LIBS@)
+    find_dependency(SQLite3 3.46.1 EXACT)
+    find_dependency(nlohmann_json 3.11.3 EXACT)
+    find_dependency(ICU 76.1 EXACT COMPONENTS uc)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/HasuKernelTargets.cmake")
+check_required_components(HasuKernel)

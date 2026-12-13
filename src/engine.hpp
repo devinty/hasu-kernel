@@ -16,6 +16,18 @@ inline void require(bool condition, const char *message) {
         throw Failure(HASU_INVALID, message);
 }
 
+inline int bounded_integer(const Json &value, int low, int high) {
+    require(value.is_number_integer(), "expected integer");
+    if (value.is_number_unsigned()) {
+        auto number = value.get<uint64_t>();
+        require(number <= static_cast<uint64_t>(high) && number >= static_cast<uint64_t>(low), "integer out of range");
+        return static_cast<int>(number);
+    }
+    auto number = value.get<int64_t>();
+    require(number >= low && number <= high, "integer out of range");
+    return static_cast<int>(number);
+}
+
 Json parse_import(std::string input);
 Json project_question(const Json &source);
 std::string kind(const Json &question);
