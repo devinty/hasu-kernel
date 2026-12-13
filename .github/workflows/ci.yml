@@ -1,0 +1,15 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - run: apt-get update && apt-get install -y git ca-certificates cmake ninja-build build-essential libsqlite3-dev nlohmann-json3-dev libicu-dev
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: cmake -S . -B build -G Ninja
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cmake -S . -B shared -G Ninja -DBUILD_SHARED_LIBS=ON && cmake --build shared && ctest --test-dir shared --output-on-failure

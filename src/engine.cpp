@@ -1,0 +1,283 @@
+#include "engine.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <unicode/locid.h>
+#include <unicode/uchar.h>
+#include <unicode/unistr.h>
+
+namespace hasu {
+std::string kind(const Json &question) {
+    auto type = question.value("type", std::string("choice"));
+    if (type == "true_false")
+        return "truefalse";
+    if (type == "number" || type == "numeric")
+        return "numerical";
+    if (type == "fillblank" || type == "fill_in_the_blank")
+        return "fill";
+    if (type == "essay")
+        return "descriptive";
+    return type.empty() ? "choice" : type;
+}
+
+Json choices(const Json &question) {
+    if (question.contains("choices"))
+        return question.at("choices");
+    return kind(question) == "truefalse" ? Json::array({"True", "False"}) : Json::array();
+}
+
+Json key(const Json &question) {
+    auto value = question.value("correct", Json::array());
+    if (value.is_boolean() && kind(question) == "truefalse")
+        return Json::array({value.get<bool>() ? 0 : 1});
+    return value.is_array() ? value : Json::array({value});
+}
+
+static std::string folded(const std::string &value) {
+    auto text = icu::UnicodeString::fromUTF8(value);
+    auto space = [](UChar32 c) { return u_isUWhiteSpace(c) || c == 0xfeff; };
+    int first = 0, last = text.length();
+    while (first < last && space(text[first]))
+        ++first;
+    while (last > first && space(text[last - 1]))
+        --last;
+    std::string result;
+    icu::UnicodeString(text, first, last - first).toLower(icu::Locale::getRoot()).toUTF8String(result);
+    return result;
+}
+
+static double number(const Json &value) {
+    if (value.is_number())
+        return value.get<double>();
+    if (!value.is_string())
+        return std::numeric_limits<double>::quiet_NaN();
+    auto text = folded(value.get<std::string>());
+    if (text.empty())
+        return 0;
+    char *end = nullptr;
+    double parsed = std::strtod(text.c_str(), &end);
+    return end == text.c_str() + text.size() ? parsed : std::numeric_limits<double>::quiet_NaN();
+}
+
+bool eligible(const Json &question) {
+    auto type = kind(question);
+    auto correct = key(question);
+    auto options = choices(question);
+    if (type == "descriptive")
+        return true;
+    if (correct.empty())
+        return false;
+    return std::all_of(correct.begin(), correct.end(), [&](const Json &answer) {
+        if (type == "numerical")
+            return std::isfinite(number(answer));
+        if (type == "fill")
+            return answer.is_string();
+        return (type == "choice" || type == "truefalse") && options.is_array()
+            && answer.is_number_integer() && answer >= 0 && answer < options.size()
+            && options.at(answer.get<size_t>()).is_string() && options.at(answer.get<size_t>()) != "";
+    });
+}
+
+static std::string verdict(const Json &question, const Json &selection, const Json &response) {
+    if (selection.empty())
+        return response.value("checked", false) ? "wrong" : "blank";
+    auto type = kind(question);
+    if (type == "descriptive") {
+        auto grade = response.value("grade", std::string());
+        return grade == "correct" || grade == "wrong" ? grade : "pending";
+    }
+    auto answers = key(question);
+    auto matches = [&](const Json &answer) {
+        if (type == "fill")
+            return folded(answer.get<std::string>()) == folded(selection.front().get<std::string>());
+        if (type == "numerical")
+            return std::isfinite(number(selection.front())) &&
+                   std::abs(number(answer) - number(selection.front())) <= question.value("tolerance", 0.000001);
+        return std::find(selection.begin(), selection.end(), answer) != selection.end();
+    };
+    bool typed = type == "fill" || type == "numerical";
+    bool right = typed ? std::any_of(answers.begin(), answers.end(), matches)
+                       : selection.size() == answers.size() && std::all_of(answers.begin(), answers.end(), matches);
+    return right ? "correct" : "wrong";
+}
+
+static double marks(const Json &rule, const char *field, double fallback) {
+    const double value = rule.value(field, fallback);
+    require(std::isfinite(value) && value >= 0, "invalid marking value");
+    return value;
+}
+
+Json score(const Json &questions, const Json &responses, const Json &marking) {
+    require(responses.is_array() && responses.size() == questions.size(), "one response per question is required");
+    require(marking.is_object(), "expected marking object");
+    Json states = Json::array(), sections = Json::array();
+    int correct = 0, wrong = 0, blank = 0, pending = 0, gradable = 0;
+    double points = 0, maximum = 0, penalty = 0, partial = 0;
+    const bool profile = marking.value("profileScoring", false);
+    const auto domains = marking.value("domains", Json::object());
+    for (size_t i = 0; i < questions.size(); ++i) {
+        const auto &item = questions[i];
+        const auto &response = responses[i];
+        auto selected = response.value("selection", Json::array());
+        require(selected.is_array(), "selection must be an array");
+        auto confidence = response.value("confidence", std::string());
+        require(!response.contains("confidence") || confidence == "Guessing" ||
+                confidence == "Unsure" || confidence == "Certain", "invalid confidence");
+        auto options = choices(item);
+        if (kind(item) == "choice" || kind(item) == "truefalse") {
+            Json seen = Json::array();
+            for (const auto &index : selected) {
+                require(index.is_number_integer() && index >= 0 && index < options.size(), "invalid choice index");
+                require(std::find(seen.begin(), seen.end(), index) == seen.end(), "duplicate choice index");
+                seen.push_back(index);
+            }
+        } else {
+            require(selected.empty() || (selected.size() == 1 && selected.front().is_string()), "invalid typed response");
+        }
+        auto state = verdict(item, selected, response);
+        states.push_back(state);
+        correct += state == "correct";
+        wrong += state == "wrong";
+        blank += state == "blank";
+        pending += state == "pending";
+        auto section = item.value("section", std::string());
+        auto group = std::find_if(sections.begin(), sections.end(), [&](const Json &row) {
+            return row.at("name") == section;
+        });
+        if (group == sections.end()) {
+            sections.push_back({{"name", section}, {"correct", 0}, {"total", 0}});
+            group = std::prev(sections.end());
+        }
+        if (kind(item) == "descriptive" && (state == "pending" || state == "blank"))
+            continue;
+        ++gradable;
+        (*group)["total"] = group->at("total").get<int>() + 1;
+        (*group)["correct"] = group->at("correct").get<int>() + (state == "correct");
+        const auto &rule = profile && domains.contains(section) ? domains.at(section) : marking;
+        double available = marks(rule, "correct", 1);
+        if (profile && item.contains("maxMarks") && item.at("maxMarks").is_number() && item.at("maxMarks") > 0)
+            available = item.at("maxMarks").get<double>();
+        maximum += available;
+        if (state == "correct") {
+            points += available;
+        } else if (state == "blank") {
+            points += marks(rule, "blank", 0);
+        } else {
+            auto answers = key(item);
+            if (profile && rule.value("partial", false) && !options.empty() && answers.size() > 1 && !selected.empty()) {
+                auto hits = std::count_if(answers.begin(), answers.end(), [&](const Json &answer) {
+                    return std::find(selected.begin(), selected.end(), answer) != selected.end();
+                });
+                double deduction = (static_cast<double>(selected.size()) - hits) * marks(rule, "selectionPenalty", 0);
+                double credit = std::max(0.0, available * hits / answers.size() - deduction);
+                partial += credit;
+                points += credit;
+                penalty += deduction;
+            } else {
+                double deduction = marks(rule, "wrong", 0);
+                if (item.contains("negativeMark") && item.at("negativeMark").is_number() && item.at("negativeMark") >= 0)
+                    deduction = item.at("negativeMark").get<double>();
+                points -= deduction;
+                penalty += deduction;
+            }
+        }
+    }
+    auto unused = std::remove_if(sections.begin(), sections.end(), [](const Json &row) { return row.at("total") == 0; });
+    sections.erase(unused, sections.end());
+    if (!profile)
+        points = correct * marks(marking, "correct", 1) - penalty + (gradable - correct - wrong) * marks(marking, "blank", 0);
+    return {{"correct", correct}, {"wrong", wrong}, {"blank", blank}, {"pending", pending},
+            {"total", questions.size()}, {"gradable", gradable}, {"points", points}, {"penalty", penalty},
+            {"maxPoints", maximum}, {"partialPoints", partial}, {"sections", sections}, {"states", states}};
+}
+
+static std::vector<int> distribute(const std::vector<int> &weights, int total) {
+    require(weights.size() <= 10000 && total >= 0 && total <= 1000000, "invalid allocation size");
+    int64_t sum = 0;
+    for (int weight : weights) {
+        require(weight >= 0 && weight <= 10000, "invalid weight");
+        sum += weight;
+    }
+    struct Share { size_t index; int64_t remainder; };
+    std::vector<int> counts(weights.size());
+    if (!sum)
+        return counts;
+    std::vector<Share> order;
+    int remaining = total;
+    for (size_t i = 0; i < weights.size(); ++i) {
+        int64_t numerator = static_cast<int64_t>(weights[i]) * total;
+        counts[i] = static_cast<int>(numerator / sum);
+        remaining -= counts[i];
+        order.push_back({i, numerator % sum});
+    }
+    std::stable_sort(order.begin(), order.end(), [](auto a, auto b) { return a.remainder > b.remainder; });
+    for (int i = 0; i < remaining; ++i)
+        ++counts[order[i].index];
+    return counts;
+}
+
+Json quotas(const Json &request) {
+    auto total = request.at("total").get<int>();
+    auto mode = request.value("mode", std::string("weighted"));
+    if (mode == "weighted")
+        return distribute(request.at("weights").get<std::vector<int>>(), total);
+    const auto &groups = request.at("groups");
+    require(groups.is_array() && groups.size() <= 10000 && total >= 0 && total <= 1000000, "invalid quota groups");
+    if (mode == "equal")
+        return distribute(std::vector<int>(groups.size(), 1), total);
+    std::vector<int> values, capacity;
+    int sum = 0;
+    for (const auto &group : groups) {
+        if (mode == "manual") {
+            auto value = group.at("quota").get<int>();
+            require(value >= 0 && value <= total, "invalid manual quota");
+            require(value <= total - sum, "manual quotas exceed total");
+            sum += value;
+            values.push_back(value);
+        } else {
+            require(mode == "range", "unknown quota mode");
+            const auto &range = group.at("weightRange");
+            require(range.is_array() && range.size() == 2, "invalid range");
+            auto low = range[0].get<int>(), high = range[1].get<int>();
+            require(low >= 0 && high >= low && high <= 10000, "invalid range bounds");
+            sum += low;
+            values.push_back(low);
+            capacity.push_back(high - low);
+        }
+    }
+    if (mode == "manual") {
+        require(sum == total, "manual quotas must add up to total");
+        return values;
+    }
+    require(mode == "range" && sum <= 10000, "invalid range mode or minimum");
+    auto extra = distribute(capacity, 10000 - sum);
+    for (size_t i = 0; i < values.size(); ++i) {
+        require(extra[i] <= capacity[i], "range capacities cannot satisfy blueprint");
+        values[i] += extra[i];
+    }
+    require(sum == 10000 || std::any_of(capacity.begin(), capacity.end(), [](int value) { return value > 0; }),
+            "range capacities cannot satisfy blueprint");
+    return distribute(values, total);
+}
+
+Json schedule(const Json &request) {
+    auto previous = request.value("previous", Json::object());
+    auto rating = request.at("rating").get<std::string>();
+    auto quality = rating == "Again" ? 2 : rating == "Hard" ? 3 : rating == "Good" ? 4 : rating == "Easy" ? 5 : 0;
+    require(quality != 0, "unknown review rating");
+    auto now = request.at("now").get<int64_t>();
+    auto days = previous.value("interval", 0);
+    auto count = previous.value("repetitions", 0);
+    auto ease = previous.value("ease", 2.5);
+    require(now >= 0 && now <= 253402300799999LL && days >= 0 && days <= 1000000 &&
+            count >= 0 && count <= 1000000 && ease >= 1.3 && ease <= 1000, "review values out of range");
+    auto repetitions = quality < 3 ? 0 : count + 1;
+    auto interval = repetitions == 0 ? 0 : repetitions == 1 ? 1 : repetitions == 2 ? 6
+                     : std::max(1, static_cast<int>(std::round(days * ease)));
+    auto missed = 5 - quality;
+    return {{"ease", std::max(1.3, ease + 0.1 - missed * (0.08 + missed * 0.02))},
+            {"repetitions", repetitions}, {"interval", interval},
+            {"due", now + (interval ? interval * 86400000LL : 600000LL)}};
+}
+}
