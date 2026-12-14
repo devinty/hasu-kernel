@@ -40,10 +40,12 @@ int main(int argc, char **argv) {
         return 3;
     std::unique_ptr<hasu_workspace, decltype(&hasu_close)> db(raw, &hasu_close);
     auto import = measure(raw, "question.import", input.c_str());
+    auto page = measure(raw, "question.page", R"({"limit":100,"section":"Section 2"})");
+    auto search = measure(raw, "question.page", R"({"search":"Benchmark record 999"})");
     auto start = measure(raw, "exam.start", R"({"count":30})");
     auto exportTime = measure(raw, "question.export", "{}");
     db.reset();
     std::cout << count << ',' << input.size() << ',' << std::filesystem::file_size(path) << ','
-              << import << ',' << start << ',' << exportTime << '\n';
+              << import << ',' << page << ',' << search << ',' << start << ',' << exportTime << '\n';
     std::filesystem::remove(path);
 }

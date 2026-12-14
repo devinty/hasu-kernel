@@ -1,6 +1,8 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <functional>
+#include <string_view>
 #include "hasu_kernel.h"
 
 namespace hasu {
@@ -28,7 +30,9 @@ inline int bounded_integer(const Json &value, int low, int high) {
     return static_cast<int>(number);
 }
 
-Json parse_import(std::string input);
+using Emit = std::function<void(const Json &)>;
+void parse_import(std::string_view input, const Emit &emit, const std::function<void()> &poll);
+Json project_context(const Json &source);
 Json project_question(const Json &source);
 std::string kind(const Json &question);
 Json choices(const Json &question);

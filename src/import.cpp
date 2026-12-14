@@ -137,8 +137,8 @@ Json choice_answers(const Json &source, const std::vector<Option> &options, bool
     return result;
 }
 
-Json csv(std::string_view input) {
-    std::vector<std::vector<std::string>> rows;
+void csv(std::string_view input, const Emit &emit) {
+    std::vector<std::string> headers;
     std::vector<std::string> row;
     std::string cell;
     bool quoted = false, closed = false;
@@ -150,7 +150,21 @@ Json csv(std::string_view input) {
     auto next_row = [&] {
         next_cell();
         if (std::any_of(row.begin(), row.end(), [](const auto &value) { return !trim(value).empty(); }))
-            rows.push_back(std::move(row));
+        {
+            if (headers.empty()) {
+                std::set<std::string> unique;
+                for (const auto &header : row)
+                    require(!field_name(header).empty() && unique.insert(field_name(header)).second,
+                            "invalid or duplicate CSV header");
+                headers = std::move(row);
+            } else {
+                require(row.size() == headers.size(), "CSV field count differs from header");
+                Json object = Json::object();
+                for (size_t i = 0; i < headers.size(); ++i)
+                    object[headers[i]] = std::move(row[i]);
+                emit(object);
+            }
+        }
         row.clear();
     };
     for (size_t i = 0; i < input.size(); ++i) {
@@ -180,20 +194,6 @@ Json csv(std::string_view input) {
     }
     require(!quoted, "unterminated CSV field");
     next_row();
-    require(rows.size() > 1, "expected JSON, JSON Lines or question CSV");
-    Json output = Json::array();
-    const auto &headers = rows.front();
-    std::set<std::string> unique;
-    for (const auto &header : headers)
-        require(!field_name(header).empty() && unique.insert(field_name(header)).second, "invalid or duplicate CSV header");
-    for (size_t i = 1; i < rows.size(); ++i) {
-        require(rows[i].size() == headers.size(), "CSV field count differs from header");
-        Json object = Json::object();
-        for (size_t fieldIndex = 0; fieldIndex < headers.size(); ++fieldIndex)
-            object[headers[fieldIndex]] = rows[i][fieldIndex];
-        output.push_back(std::move(object));
-    }
-    return output;
 }
 
 Json structured(const Json &value) {
@@ -206,44 +206,104 @@ Json structured(const Json &value) {
 }
 }
 
-Json parse_import(std::string input) {
-    if (input.starts_with("\xef\xbb\xbf"))
-        input.erase(0, 3);
-    input = trim(std::move(input));
-    if (input.starts_with("```") && input.ends_with("```") && input.find('\n') != std::string::npos) {
+void parse_import(std::string_view input, const Emit &emit, const std::function<void()> &poll) {
+    if (input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
+    auto strip = [](std::string_view s) {
+        auto first = s.find_first_not_of(" \t\r\n\f\v");
+        return first == s.npos ? std::string_view{} : s.substr(first, s.find_last_not_of(" \t\r\n\f\v") - first + 1);
+    };
+    input = strip(input);
+    if (input.starts_with("```") && input.ends_with("```") && input.find('\n') != input.npos) {
         auto start = input.find('\n') + 1;
         if (start <= input.size() - 3)
-            input = input.substr(start, input.size() - start - 3);
+            input = strip(input.substr(start, input.size() - start - 3));
     }
-    auto root = Json::parse(input, nullptr, false);
-    if (!root.is_discarded())
-        return root;
-    std::istringstream lines(input);
-    Json records = Json::array();
-    std::string line;
-    while (std::getline(lines, line)) {
-        if (trim(line).empty())
-            continue;
-        auto record = Json::parse(line, nullptr, false);
-        if (record.is_discarded() || !record.is_object())
-            return csv(input);
-        records.push_back(std::move(record));
+    if (!input.starts_with('{') && !input.starts_with('[')) {
+        csv(input, emit);
+        return;
     }
-    return records;
+    // The portable exporter writes a single questions array with no other fields.
+    constexpr std::string_view prefix = R"({"questions":[)";
+    if (input.starts_with(prefix) && input.ends_with("]}")) {
+        // Only unwrap if the array closes immediately before the final brace.
+        int depth = 1;
+        bool quoted = false;
+        for (size_t i = prefix.size(); i < input.size(); ++i) {
+            if (i % 65536 == 0) poll();
+            char c = input[i];
+            if (quoted && c == '\\') { ++i; continue; }
+            if (c == '"') quoted = !quoted;
+            if (quoted) continue;
+            if (c == '[') ++depth;
+            if (c == ']' && --depth == 0) {
+                if (i == input.size() - 2)
+                    input = input.substr(prefix.size() - 1, input.size() - prefix.size());
+                break;
+            }
+        }
+    }
+    if (input.starts_with('[')) {
+        // Split only at top-level commas. The JSON parser validates each complete element.
+        require(input.ends_with(']'), "unterminated array");
+        input = strip(input.substr(1, input.size() - 2));
+        if (input.empty()) return;
+        size_t start = 0;
+        int depth = 0;
+        bool quoted = false;
+        for (size_t i = 0; i < input.size(); ++i) {
+            if (i % 65536 == 0) poll();
+            char c = input[i];
+            if (quoted && c == '\\') { ++i; continue; }
+            if (c == '"') quoted = !quoted;
+            if (quoted) continue;
+            if (c == '[' || c == '{') ++depth;
+            if (c == ']' || c == '}') --depth;
+            if (c == ',' && depth == 0) {
+                emit(Json::parse(input.substr(start, i - start)));
+                start = i + 1;
+            }
+        }
+        emit(Json::parse(input.substr(start)));
+        return;
+    }
+    auto newline = input.find('\n');
+    if (newline != input.npos && Json::parse(input.substr(0, newline), nullptr, false).is_object()) {
+        while (!input.empty()) {
+            auto end = input.find('\n');
+            auto line = strip(input.substr(0, end));
+            if (!line.empty()) {
+                auto record = Json::parse(line);
+                require(record.is_object(), "expected JSON Lines object");
+                emit(record);
+            }
+            if (end == input.npos) break;
+            input.remove_prefix(end + 1);
+        }
+        return;
+    }
+    size_t events = 0;
+    emit(Json::parse(input, [&](int, Json::parse_event_t, Json &) {
+        if (++events % 1024 == 0) poll();
+        return true;
+    }));
+}
+
+Json project_context(const Json &source) {
+    return {
+        {"exam", text(field(source, {"exam", "examname", "testname"}))},
+        {"section", text(field(source, {"domain", "section", "category", "subject"}))},
+        {"topic", text(field(source, {"module", "topic"}))},
+        {"scenario", text(field(source, {"scenario", "passage", "context", "casestudy", "stimulus"}))},
+    };
 }
 
 Json project_question(const Json &source) {
     auto prompt = text(field(source, {"prompt", "question", "questiontext", "questionbody", "stem", "statement", "text"}));
     if (trim(prompt).empty())
         return nullptr;
-    Json item = {
-        {"prompt", prompt},
-        {"exam", text(field(source, {"exam", "examname", "testname"}))},
-        {"section", text(field(source, {"domain", "section", "category", "subject"}))},
-        {"topic", text(field(source, {"module", "topic"}))},
-        {"scenario", text(field(source, {"scenario", "passage", "context", "casestudy", "stimulus"}))},
-        {"rubric", text(field(source, {"rubric"}))}
-    };
+    auto item = project_context(source);
+    item["prompt"] = prompt;
+    item["rubric"] = text(field(source, {"rubric"}));
     item["type"] = kind(Json{{"type", field_name(text(field(source, {"type", "questiontype"})))}});
     auto type = item.at("type").get<std::string>();
     if (type == "fillintheblank")

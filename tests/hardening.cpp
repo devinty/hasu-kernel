@@ -42,6 +42,17 @@ void sql(const std::string &path, const char *statement) {
     CHECK(sqlite3_exec(db.get(), statement, nullptr, nullptr, nullptr) == SQLITE_OK);
 }
 
+// Recreate a schema 2 workspace before changing historical timestamps.
+void legacy(const std::string &path) {
+    sql(path, "DROP TABLE archive; DROP TABLE evidence; DROP TABLE calibration; DROP INDEX concept_second;"
+              "DROP INDEX question_exam; DROP INDEX question_topic; DROP INDEX question_section;"
+              "DROP INDEX question_prompt; DROP INDEX question_type;"
+              "ALTER TABLE question DROP COLUMN exam; ALTER TABLE question DROP COLUMN section;"
+              "ALTER TABLE question DROP COLUMN topic; ALTER TABLE question DROP COLUMN type;"
+              "ALTER TABLE question DROP COLUMN prompt; ALTER TABLE question DROP COLUMN revision;"
+              "PRAGMA user_version=2;");
+}
+
 int main() try {
     const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path = (std::filesystem::temp_directory_path() /
@@ -95,11 +106,16 @@ int main() try {
     CHECK(history.at(0).at("session") == 3 && history.at(2).at("session") == 1);
     CHECK(call(db.get(), "learning.analytics", "{}").at("twoSuccessStreakRows") == 1);
     db.reset();
-    sql(path, "UPDATE session SET result=json_set(result,'$.completedAt',1000);");
+    legacy(path);
+    // A late DDL conflict must leave schema 2 intact for a subsequent retry.
+    sql(path, "CREATE INDEX question_prompt ON question(payload)");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
+    sql(path, "DROP INDEX question_prompt; UPDATE session SET result=json_set(result,'$.completedAt',1000);");
     db = open(path);
     history = call(db.get(), "attempt.history", "{}");
     CHECK(history.at(0).at("session") == 3 && history.at(2).at("session") == 1);
     db.reset();
+    legacy(path);
     sql(path, "UPDATE session SET result=json_set(result,'$.completedAt',CASE id WHEN 3 THEN 1000 ELSE 86402000 END);");
     db = open(path);
     CHECK(call(db.get(), "learning.analytics", "{}").at("retention") == Json({{"graded", 1}, {"correct", 1}}));
@@ -107,6 +123,7 @@ int main() try {
 
     // Force the legacy tie path: schema 1 could only reconstruct an ID tie-break.
     db.reset();
+    legacy(path);
     sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
               "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1;");
     db = open(path);
@@ -132,6 +149,34 @@ int main() try {
     CHECK(writes == 40);
     CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 42);
     CHECK(call(db.get(), "question.export", "{}").at("questions").at(0) == bank.at("questions").at(0));
+    auto firstPage = call(db.get(), "question.page", R"({"limit":1})");
+    CHECK(firstPage["next"] == 1 && firstPage["items"][0]["question"] == bank["questions"][0]);
+    auto last = call(db.get(), "question.page", R"({"after":1,"search":"oth","section":"B","type":"choice"})");
+    CHECK(last["next"].is_null() && last["items"].size() == 1 && last["items"][0]["row"] == 2);
+    CHECK(call(db.get(), "question.page", R"({"search":"%"})")["items"].empty());
+    call(db.get(), "question.page", R"({"limit":0})", HASU_INVALID);
+    call(db.get(), "question.page", "{}", HASU_CANCELLED, cancel);
+    auto edit = R"({"row":1,"revision":1,"question":{"uid":"same","prompt":"Updated","type":"descriptive"}})";
+    call(db.get(), "exam.start", R"({"section":"A"})");
+    call(db.get(), "question.revise", edit, HASU_CANCELLED, cancel);
+    CHECK(call(db.get(), "question.revisions", R"({"row":1})").size() == 1);
+    CHECK(call(db.get(), "question.revise", edit)["revision"] == 2);
+    call(db.get(), "question.revise", edit, HASU_CONFLICT);
+    db.reset();
+    db = open(path);
+    auto versions = call(db.get(), "question.revisions", R"({"row":1})");
+    CHECK(versions.size() == 2 && versions[0]["question"] == bank["questions"][0]);
+    CHECK(call(db.get(), "question.page", R"({"search":"Updated"})")["items"][0]["revision"] == 2);
+    auto submit = R"({"session":5,"responses":[{"selection":[1],"confidence":"Certain"}]})";
+    call(db.get(), "exam.complete", submit, HASU_CANCELLED, cancel);
+    CHECK(call(db.get(), "learning.analytics", "{}")["graded"] == 3);
+    CHECK(call(db.get(), "exam.complete", submit)["correct"] == 1);
+    db.reset();
+    db = open(path);
+    auto stats = call(db.get(), "learning.analytics", "{}");
+    CHECK(stats["graded"] == 4 && stats["confidence"]["Certain"]["correct"] == 1);
+    call(db.get(), "question.import", R"([{"prompt":"quoted ],\"["},])", HASU_INVALID);
+    CHECK(call(db.get(), "workspace.summary", "{}")["questionCount"] == 42);
     return 0;
 } catch (const std::exception &failure) {
     std::cerr << failure.what() << '\n';
