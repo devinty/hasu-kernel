@@ -36,15 +36,29 @@ std::string field_name(const std::string &name) {
 
 const Json &field(const Json &object, std::initializer_list<const char *> names) {
     static const Json missing;
+    const Json *fallback = &missing;
     if (object.is_object()) {
         for (const auto *name : names) {
             for (auto it = object.begin(); it != object.end(); ++it) {
-                if (field_name(it.key()) == name)
-                    return *it;
+                if (field_name(it.key()) != name)
+                    continue;
+                // Sparse CSV columns must not shadow a populated alias.
+                if (fallback == &missing)
+                    fallback = &*it;
+                if (it->is_null())
+                    continue;
+                if (it->is_string() && it->get_ref<const std::string &>().find_first_not_of(" \t\r\n\f\v") == std::string::npos)
+                    continue;
+                return *it;
             }
         }
     }
-    return missing;
+    return *fallback;
+}
+
+const Json &option_field(const Json &source) {
+    return field(source, {"choices", "options", "alternatives", "answers", "responses",
+                          "answerchoices", "answeroptions"});
 }
 
 std::string text(const Json &value) {
@@ -259,9 +273,17 @@ Json project_context(const Json &source) {
 }
 
 Json project_question(const Json &source) {
-    auto prompt = text(field(source, {"prompt", "question", "questiontext", "questionbody", "stem", "statement", "text"}));
-    if (trim(prompt).empty())
+    auto prompt = text(field(source, {"prompt", "question", "questiontext", "questionbody", "stem", "statement"}));
+    // A collection's generic text can be a heading, not a question.
+    if (trim(prompt).empty() && source.contains("questions"))
         return nullptr;
+    if (trim(prompt).empty())
+        prompt = text(field(source, {"text"}));
+    if (trim(prompt).empty()) {
+        // Never recurse into option objects as if they were independent questions.
+        require(option_field(source).is_null(), "missing question prompt");
+        return nullptr;
+    }
     auto item = project_context(source);
     item["prompt"] = prompt;
     item["rubric"] = text(field(source, {"rubric"}));
@@ -279,8 +301,7 @@ Json project_question(const Json &source) {
     }
     item["choices"] = Json::array();
     if (type == "choice" || type == "truefalse") {
-        auto raw = structured(field(source, {"choices", "options", "alternatives", "answers", "responses",
-                                              "answerchoices", "answeroptions"}));
+        auto raw = structured(option_field(source));
         if (type == "truefalse" && raw.empty())
             raw = Json::array({"True", "False"});
         std::vector<Option> options;
