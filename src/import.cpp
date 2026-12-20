@@ -6,6 +6,22 @@
 #include <set>
 
 namespace hasu {
+Json parse_json(std::string_view input, bool strict, int limit) {
+    // Bound recursive copies and serialization, including opaque metadata.
+    std::vector<std::set<std::string>> keys;
+    auto check = [&](int depth, Json::parse_event_t event, Json &value) {
+        require(depth <= limit, "JSON nesting is too deep");
+        if (event == Json::parse_event_t::object_start)
+            keys.emplace_back();
+        else if (event == Json::parse_event_t::object_end)
+            keys.pop_back();
+        else if (event == Json::parse_event_t::key)
+            require(keys.back().insert(value.get<std::string>()).second, "duplicate JSON key");
+        return true;
+    };
+    return Json::parse(input, check, strict);
+}
+
 namespace {
 std::string field_name(const std::string &name) {
     std::string result;
@@ -198,7 +214,7 @@ Json csv(std::string_view input) {
 
 Json structured(const Json &value) {
     if (value.is_string()) {
-        auto parsed = Json::parse(value.get<std::string>(), nullptr, false);
+        auto parsed = parse_json(value.get_ref<const std::string &>(), false);
         if (!parsed.is_discarded())
             return parsed;
     }
@@ -209,13 +225,14 @@ Json structured(const Json &value) {
 Json parse_import(std::string input) {
     if (input.starts_with("\xef\xbb\xbf"))
         input.erase(0, 3);
-    input = trim(std::move(input));
-    if (input.starts_with("```") && input.ends_with("```") && input.find('\n') != std::string::npos) {
+    auto fenced = trim(input);
+    if (fenced.starts_with("```") && fenced.ends_with("```") && fenced.find('\n') != std::string::npos) {
+        input = std::move(fenced);
         auto start = input.find('\n') + 1;
         if (start <= input.size() - 3)
             input = input.substr(start, input.size() - start - 3);
     }
-    auto root = Json::parse(input, nullptr, false);
+    auto root = parse_json(input, false);
     if (!root.is_discarded())
         return root;
     std::istringstream lines(input);
@@ -224,7 +241,7 @@ Json parse_import(std::string input) {
     while (std::getline(lines, line)) {
         if (trim(line).empty())
             continue;
-        auto record = Json::parse(line, nullptr, false);
+        auto record = parse_json(line, false);
         if (record.is_discarded() || !record.is_object())
             return csv(input);
         records.push_back(std::move(record));

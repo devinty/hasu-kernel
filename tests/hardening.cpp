@@ -57,6 +57,11 @@ int main() try {
     hasu_free(error);
     CHECK(hasu_call(nullptr, "question.list", "{}", nullptr, nullptr, &result, nullptr) == HASU_INVALID);
     CHECK(!result);
+    auto scratch = open(":memory:");
+    call(scratch.get(), "question.import", R"({"prompt":"one","prompt":"two"})", HASU_INVALID);
+    call(scratch.get(), "question.import", std::string(5000, '[') + "0" + std::string(5000, ']'), HASU_INVALID);
+    call(scratch.get(), "question.import", "Prompt,Notes\nQ, keep  ");
+    CHECK(call(scratch.get(), "question.export", "{}").at("questions").at(0).at("Notes") == " keep  ");
     auto db = open(path);
     CHECK(hasu_call(db.get(), nullptr, "{}", nullptr, nullptr, &result, nullptr) == HASU_INVALID);
     CHECK(hasu_call(db.get(), "question.list", nullptr, nullptr, nullptr, &result, nullptr) == HASU_INVALID);
@@ -88,6 +93,10 @@ int main() try {
     const auto complete = [&](int id, int selection) {
         call(db.get(), "exam.complete", Json{{"session", id}, {"responses", {{{"selection", {selection}}}}}}.dump());
     };
+    call(db.get(), "exam.complete", R"({"session":1.9,"responses":[{"selection":[1]}]})", HASU_INVALID);
+    call(db.get(), "exam.result", R"({"session":1e99})", HASU_INVALID);
+    call(db.get(), "concept.link", R"({"first":1.5,"second":2})", HASU_INVALID);
+    CHECK(!call(db.get(), "exam.result", R"({"session":1})").at("completed").get<bool>());
     complete(3, 0);
     complete(2, 1);
     complete(1, 1);
@@ -109,6 +118,10 @@ int main() try {
     db.reset();
     sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
               "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1;");
+    // Fail after ALTER TABLE. A retry must still see the unmodified legacy schema.
+    sql(path, "CREATE INDEX session_chronology ON session(id)");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
+    sql(path, "DROP INDEX session_chronology");
     db = open(path);
     CHECK(call(db.get(), "question.export", "{}") == bank);
     CHECK(call(db.get(), "attempt.history", "{}").at(0).at("session") == 3);
@@ -132,6 +145,24 @@ int main() try {
     CHECK(writes == 40);
     CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 42);
     CHECK(call(db.get(), "question.export", "{}").at("questions").at(0) == bank.at("questions").at(0));
+    db.reset();
+    sql(path, "UPDATE session SET responses=NULL WHERE id=1;");
+    db = open(path);
+    call(db.get(), "attempt.history", "{}", HASU_STORAGE);
+    db.reset();
+    sql(path, "UPDATE session SET responses='[]' WHERE id=1;");
+    db = open(path);
+    call(db.get(), "learning.analytics", "{}", HASU_STORAGE);
+    call(db.get(), "exam.start", R"({"adaptive":true})", HASU_STORAGE);
+    db.reset();
+    sql(path, "UPDATE question SET payload='{}'||char(0)||'junk' WHERE id=1;");
+    db = open(path);
+    call(db.get(), "question.export", "{}", HASU_STORAGE);
+    db.reset();
+    sql(path, "DROP TABLE review;");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
+    sql(path, "PRAGMA user_version=99;");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_CONFLICT && !invalid);
     return 0;
 } catch (const std::exception &failure) {
     std::cerr << failure.what() << '\n';
