@@ -5,3 +5,26 @@ The C boundary dispatches to native C++ algorithms and SQLite. The database is t
 Session snapshots hold the selected questions, settings and marking. Completion and response persistence commit atomically. The database also owns profiles, review schedules and concept links. A future complete migration must start with a user-authorized portable export, verify records and attempts and activate a new workspace only after commit.
 
 Kernel owns question data, import/export, marking, classification, allocation, session state, history and learning evidence. Motion owns generic visual contracts. Desktop owns presentation and workspace lifecycle.
+
+## Failure and resource boundaries
+
+A workspace owns one SQLite connection. Each call parses input before opening
+a transaction. Writers acquire the write lock with BEGIN IMMEDIATE before
+reading state, including the completion check for a session. Statements and
+transactions have scoped lifetimes. The kernel serializes and allocates the C
+response before commit. Cancellation, validation failures and exceptions unwind
+the transaction before control returns through the C boundary.
+
+Opening a workspace resolves required columns inside the initialization
+transaction. This checks schema shape without scanning all data. JSON reads
+check byte lengths and reject missing, malformed or NUL-truncated values.
+History, analytics and adaptive ordering share a chronological reader that
+checks parallel array lengths before indexing. Analytics retains counters
+per question and processes one attempt at a time.
+
+Ordinary selection stops after enough eligible rows pass the filters.
+Grouped and adaptive exams retain all matching candidates. Group allocation
+is greedy in request order, so overlapping filters can exhaust a later group.
+Listing, export and full history still construct entire responses in memory.
+Question export omits profiles, sessions, reviews and concept links. Use a
+consistent SQLite backup before upgrades and retain the original until validation.

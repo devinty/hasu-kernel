@@ -11,3 +11,26 @@ Use a separate build directory and -DBUILD_SHARED_LIBS=ON for the shared library
 MIT licensed. Marking, blueprint rounding, import and scheduling adapt algorithms from fancy.ai under MIT. No bundled bank or assets were transferred.
 
 To install the build, run cmake --install build --prefix /your/prefix. The package exports Hasu::Kernel through find_package(HasuKernel 0.1 CONFIG REQUIRED). The tests/consumer project builds as C only and can use either a static or shared install. Use distinct prefixes for the two variants. Set CMAKE_PREFIX_PATH to the chosen install prefix.
+
+## Release validation
+
+Use CMake 3.24 or newer and a C++20 toolchain. CI uses Debian trixie
+with build-essential, cmake, ninja-build, libsqlite3-dev, nlohmann-json3-dev
+and libicu-dev. Configuration requires the exact dependency versions above.
+
+    cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+    cmake --build build-release
+    ctest --test-dir build-release --output-on-failure
+    cmake --install build-release --prefix "$PWD/build-release/stage"
+    cmake -S tests/consumer -B build-release/consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build-release/stage"
+    cmake --build build-release/consumer
+    ctest --test-dir build-release/consumer --output-on-failure
+
+Repeat in fresh directories for Debug and static builds. Use
+`-DBUILD_TESTING=OFF` for a library-only build. The installed C header is
+`hasu_kernel.h`. Static consumers need the build dependencies and C++ runtime.
+Shared consumers need compatible runtime libraries.
+
+The current integration candidate retains the alpha version string, ABI 1
+and schema 2. Pin a verified Git commit for integration. See the
+[changelog](CHANGELOG.md) for validation changes and release gates.
