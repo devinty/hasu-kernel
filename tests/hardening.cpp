@@ -42,7 +42,35 @@ void sql(const std::string &path, const char *statement) {
     CHECK(sqlite3_exec(db.get(), statement, nullptr, nullptr, nullptr) == SQLITE_OK);
 }
 
+void boundaries() {
+    auto db = open(":memory:");
+    for (auto input : {R"({"rating":"Good","now":1e99})", R"({"rating":"Good","now":0.5})",
+                       R"({"rating":"Good","now":0,"previous":{"interval":4294967297}})"})
+        call(db.get(), "review.schedule", input, HASU_INVALID);
+    Json review = {{"rating", "Easy"}, {"now", 0},
+                   {"previous", {{"interval", 1000000}, {"repetitions", 1000000}, {"ease", 1000}}}};
+    auto next = call(db.get(), "review.schedule", review.dump());
+    review["previous"] = next;
+    CHECK(call(db.get(), "review.schedule", review.dump()) == next);
+    call(db.get(), "blueprint.allocate", R"({"weights":[0,0],"total":1})", HASU_INVALID);
+    CHECK(call(db.get(), "blueprint.allocate", R"({"weights":[0,0],"total":0})") == Json::array({0,0}));
+    CHECK(call(db.get(), "blueprint.allocate", R"({"weights":[10000,10000,10000],"total":1000000})")
+          == Json::array({333334,333333,333333}));
+    call(db.get(), "question.import", R"([{"prompt":"Zero","type":"numeric","correct":0},
+        {"prompt":"Decimal","type":"number","correct":"+1.25e1"},{"prompt":"Essay","type":"essay"}])");
+    call(db.get(), "exam.start", R"({"count":3})");
+    call(db.get(), "exam.complete", R"({"session":1,"responses":[{"checked":1},{},{}]})", HASU_INVALID);
+    auto result = call(db.get(), "exam.complete",
+        R"({"session":1,"responses":[{"selection":["  "]},{"selection":["12.5"]},{"selection":["\u3000"]}]})");
+    CHECK(result.at("states") == Json::array({"blank","correct","blank"}));
+    CHECK(result.at("gradable") == 2 && result.at("points") == 1);
+    call(db.get(), "exam.start", R"({"count":2,"marking":{"correct":1e308}})");
+    call(db.get(), "exam.complete", R"({"session":2,"responses":[{},{}]})", HASU_INVALID);
+    CHECK(call(db.get(), "attempt.history", "{}").size() == 1);
+}
+
 int main() try {
+    boundaries();
     const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path = (std::filesystem::temp_directory_path() /
                        ("hasu-hardening-" + std::to_string(token) + ".sqlite3")).string();

@@ -1,7 +1,8 @@
 #include "engine.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
+#include <charconv>
+#include <set>
 #include <limits>
 #include <unicode/locid.h>
 #include <unicode/uchar.h>
@@ -53,11 +54,22 @@ static double number(const Json &value) {
     if (!value.is_string())
         return std::numeric_limits<double>::quiet_NaN();
     auto text = folded(value.get<std::string>());
-    if (text.empty())
-        return 0;
-    char *end = nullptr;
-    double parsed = std::strtod(text.c_str(), &end);
-    return end == text.c_str() + text.size() ? parsed : std::numeric_limits<double>::quiet_NaN();
+    std::string_view digits(text);
+    bool negative = digits.starts_with('-');
+    if (negative || digits.starts_with('+'))
+        digits.remove_prefix(1);
+    bool hex = digits.starts_with("0x");
+    if (hex)
+        digits.remove_prefix(2);
+    if (digits.empty() || digits.starts_with('-') || digits.starts_with('+'))
+        return std::numeric_limits<double>::quiet_NaN();
+    double parsed = 0;
+    auto end = digits.data() + digits.size();
+    auto result = std::from_chars(digits.data(), end, parsed,
+                                  hex ? std::chars_format::hex : std::chars_format::general);
+    if (result.ec != std::errc{} || result.ptr != end)
+        return std::numeric_limits<double>::quiet_NaN();
+    return negative ? -parsed : parsed;
 }
 
 bool eligible(const Json &question) {
@@ -80,7 +92,7 @@ bool eligible(const Json &question) {
 }
 
 static std::string verdict(const Json &question, const Json &selection, const Json &response) {
-    if (selection.empty())
+    if (selection.empty() || (selection.front().is_string() && folded(selection.front().get<std::string>()).empty()))
         return response.value("checked", false) ? "wrong" : "blank";
     auto type = kind(question);
     if (type == "descriptive") {
@@ -119,6 +131,8 @@ Json score(const Json &questions, const Json &responses, const Json &marking) {
     for (size_t i = 0; i < questions.size(); ++i) {
         const auto &item = questions[i];
         const auto &response = responses[i];
+        require(response.is_object() && (!response.contains("checked") || response.at("checked").is_boolean()),
+                "expected response object with optional boolean checked");
         auto selected = response.value("selection", Json::array());
         require(selected.is_array(), "selection must be an array");
         auto confidence = response.value("confidence", std::string());
@@ -126,11 +140,10 @@ Json score(const Json &questions, const Json &responses, const Json &marking) {
                 confidence == "Unsure" || confidence == "Certain", "invalid confidence");
         auto options = choices(item);
         if (kind(item) == "choice" || kind(item) == "truefalse") {
-            Json seen = Json::array();
+            std::set<size_t> seen;
             for (const auto &index : selected) {
                 require(index.is_number_integer() && index >= 0 && index < options.size(), "invalid choice index");
-                require(std::find(seen.begin(), seen.end(), index) == seen.end(), "duplicate choice index");
-                seen.push_back(index);
+                require(seen.insert(index.get<size_t>()).second, "duplicate choice index");
             }
         } else {
             require(selected.empty() || (selected.size() == 1 && selected.front().is_string()), "invalid typed response");
@@ -170,7 +183,7 @@ Json score(const Json &questions, const Json &responses, const Json &marking) {
                     return std::find(selected.begin(), selected.end(), answer) != selected.end();
                 });
                 double deduction = (static_cast<double>(selected.size()) - hits) * marks(rule, "selectionPenalty", 0);
-                double credit = std::max(0.0, available * hits / answers.size() - deduction);
+                double credit = std::max(0.0, available * (static_cast<double>(hits) / answers.size()) - deduction);
                 partial += credit;
                 points += credit;
                 penalty += deduction;
@@ -187,6 +200,8 @@ Json score(const Json &questions, const Json &responses, const Json &marking) {
     sections.erase(unused, sections.end());
     if (!profile)
         points = correct * marks(marking, "correct", 1) - penalty + (gradable - correct - wrong) * marks(marking, "blank", 0);
+    require(std::isfinite(points) && std::isfinite(maximum) && std::isfinite(penalty) &&
+            std::isfinite(partial), "score exceeds numeric range");
     return {{"correct", correct}, {"wrong", wrong}, {"blank", blank}, {"pending", pending},
             {"total", questions.size()}, {"gradable", gradable}, {"points", points}, {"penalty", penalty},
             {"maxPoints", maximum}, {"partialPoints", partial}, {"sections", sections}, {"states", states}};
@@ -201,6 +216,7 @@ static std::vector<int> distribute(const std::vector<int> &weights, int total) {
     }
     struct Share { size_t index; int64_t remainder; };
     std::vector<int> counts(weights.size());
+    require(sum || !total, "positive allocation requires positive weight");
     if (!sum)
         return counts;
     std::vector<Share> order;
@@ -272,17 +288,16 @@ Json schedule(const Json &request) {
     auto rating = request.at("rating").get<std::string>();
     auto quality = rating == "Again" ? 2 : rating == "Hard" ? 3 : rating == "Good" ? 4 : rating == "Easy" ? 5 : 0;
     require(quality != 0, "unknown review rating");
-    auto now = request.at("now").get<int64_t>();
-    auto days = previous.value("interval", 0);
-    auto count = previous.value("repetitions", 0);
+    auto now = nonnegative_integer(request.at("now"));
+    auto days = bounded_integer(previous.value("interval", Json(0)), 0, 1000000);
+    auto count = bounded_integer(previous.value("repetitions", Json(0)), 0, 1000000);
     auto ease = previous.value("ease", 2.5);
-    require(now >= 0 && now <= 253402300799999LL && days >= 0 && days <= 1000000 &&
-            count >= 0 && count <= 1000000 && ease >= 1.3 && ease <= 1000, "review values out of range");
-    auto repetitions = quality < 3 ? 0 : count + 1;
+    require(now <= 253402300799999LL && ease >= 1.3 && ease <= 1000, "review values out of range");
+    auto repetitions = quality < 3 ? 0 : std::min(1000000, count + 1);
     auto interval = repetitions == 0 ? 0 : repetitions == 1 ? 1 : repetitions == 2 ? 6
-                     : std::max(1, static_cast<int>(std::round(days * ease)));
+                     : std::clamp(static_cast<int>(std::round(days * ease)), 1, 1000000);
     auto missed = 5 - quality;
-    return {{"ease", std::max(1.3, ease + 0.1 - missed * (0.08 + missed * 0.02))},
+    return {{"ease", std::clamp(ease + 0.1 - missed * (0.08 + missed * 0.02), 1.3, 1000.0)},
             {"repetitions", repetitions}, {"interval", interval},
             {"due", now + (interval ? interval * 86400000LL : 600000LL)}};
 }
