@@ -225,7 +225,7 @@ Json structured(const Json &value) {
 Json parse_import(std::string input) {
     if (input.starts_with("\xef\xbb\xbf"))
         input.erase(0, 3);
-    auto fenced = trim(input);
+    auto fenced = input.find("```") == std::string::npos ? std::string{} : trim(input);
     if (fenced.starts_with("```") && fenced.ends_with("```") && fenced.find('\n') != std::string::npos) {
         input = std::move(fenced);
         auto start = input.find('\n') + 1;
@@ -249,18 +249,22 @@ Json parse_import(std::string input) {
     return records;
 }
 
+Json project_context(const Json &source) {
+    return {
+        {"exam", text(field(source, {"exam", "examname", "testname"}))},
+        {"section", text(field(source, {"domain", "section", "category", "subject"}))},
+        {"topic", text(field(source, {"module", "topic"}))},
+        {"scenario", text(field(source, {"scenario", "passage", "context", "casestudy", "stimulus"}))}
+    };
+}
+
 Json project_question(const Json &source) {
     auto prompt = text(field(source, {"prompt", "question", "questiontext", "questionbody", "stem", "statement", "text"}));
     if (trim(prompt).empty())
         return nullptr;
-    Json item = {
-        {"prompt", prompt},
-        {"exam", text(field(source, {"exam", "examname", "testname"}))},
-        {"section", text(field(source, {"domain", "section", "category", "subject"}))},
-        {"topic", text(field(source, {"module", "topic"}))},
-        {"scenario", text(field(source, {"scenario", "passage", "context", "casestudy", "stimulus"}))},
-        {"rubric", text(field(source, {"rubric"}))}
-    };
+    auto item = project_context(source);
+    item["prompt"] = prompt;
+    item["rubric"] = text(field(source, {"rubric"}));
     item["type"] = kind(Json{{"type", field_name(text(field(source, {"type", "questiontype"})))}});
     auto type = item.at("type").get<std::string>();
     if (type == "fillintheblank")

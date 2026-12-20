@@ -58,6 +58,7 @@ void boundaries() {
           == Json::array({333334,333333,333333}));
     call(db.get(), "question.import", R"([{"prompt":"Zero","type":"numeric","correct":0},
         {"prompt":"Decimal","type":"number","correct":"+1.25e1"},{"prompt":"Essay","type":"essay"}])");
+    call(db.get(), "exam.start", R"({"types":["descriptive"]})", HASU_CANCELLED, cancel);
     call(db.get(), "exam.start", R"({"count":3})");
     call(db.get(), "exam.complete", R"({"session":1,"responses":[{"checked":1},{},{}]})", HASU_INVALID);
     auto result = call(db.get(), "exam.complete",
@@ -173,6 +174,22 @@ int main() try {
     CHECK(writes == 40);
     CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 42);
     CHECK(call(db.get(), "question.export", "{}").at("questions").at(0) == bank.at("questions").at(0));
+    // Session 4 was left open before the schema upgrade. Only one writer may complete it.
+    std::barrier submit(2);
+    auto finish = [&](hasu_status &status) {
+        auto local = open(path);
+        submit.arrive_and_wait();
+        char *output = nullptr;
+        status = hasu_call(local.get(), "exam.complete", R"({"session":4,"responses":[{}]})",
+                           nullptr, nullptr, &output, nullptr);
+        hasu_free(output);
+    };
+    hasu_status a = HASU_INTERNAL, b = HASU_INTERNAL;
+    std::jthread left(finish, std::ref(a)), right(finish, std::ref(b));
+    left.join();
+    right.join();
+    CHECK((a == HASU_OK && b == HASU_CONFLICT) || (b == HASU_OK && a == HASU_CONFLICT));
+    CHECK(call(db.get(), "attempt.history", "{}").size() == 4);
     db.reset();
     sql(path, "UPDATE session SET responses=NULL WHERE id=1;");
     db = open(path);

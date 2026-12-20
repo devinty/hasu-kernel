@@ -136,7 +136,8 @@ void initialize(sqlite3 *db) {
     transaction.commit();
 }
 
-Json bank(sqlite3 *db, const Progress &progress, bool projected = false) {
+template<class Accept>
+Json read_bank(sqlite3 *db, const Progress &progress, bool projected, Accept accept, size_t limit = 0) {
     Statement count(db, "SELECT count(*) FROM question");
     count.row();
     auto total = count.integer(0);
@@ -144,9 +145,16 @@ Json bank(sqlite3 *db, const Progress &progress, bool projected = false) {
     Statement read(db, projected ? "SELECT id,projection FROM question ORDER BY id"
                                  : "SELECT id,payload FROM question ORDER BY id");
     Json rows = Json::array();
+    uint64_t scanned = 0;
     while (read.row()) {
-        rows.push_back({{"row", read.integer(0)}, {"question", read.json(1)}});
-        progress.report(rows.size(), total);
+        auto item = read.json(1);
+        if (!item.is_object())
+            throw Failure(HASU_STORAGE, "invalid question record");
+        if (accept(item))
+            rows.push_back({{"row", read.integer(0)}, {"question", std::move(item)}});
+        progress.report(++scanned, total);
+        if (limit && rows.size() == limit)
+            break;
     }
     return rows;
 }
@@ -184,9 +192,7 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress) 
         auto projection = project_question(node);
         auto inherited = Json::object();
         if (projection.is_null()) {
-            auto wrapper = node;
-            wrapper["prompt"] = "_";
-            auto fields = project_question(wrapper);
+            auto fields = project_context(node);
             for (const auto *field : {"exam", "section", "topic", "scenario"}) {
                 if (fields.at(field) != "")
                     inherited[field] = fields.at(field);
@@ -409,19 +415,19 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
     }
     validate_settings(settings);
     int count = settings.value("count", 1);
-    auto rows = bank(db, progress, true);
     auto types = settings.value("types", Json::array());
     require(types.is_array(), "types must be an array");
-    auto excluded = std::remove_if(rows.begin(), rows.end(), [&](const Json &row) {
-        const auto &item = row.at("question");
+    auto accept = [&](const Json &item) {
         bool allowed = types.empty() || std::find(types.begin(), types.end(), kind(item)) != types.end();
         if (!allowed && kind(item) == "truefalse")
             allowed = std::find(types.begin(), types.end(), "choice") != types.end();
-        return !allowed || !eligible(item) || !matches(item, settings, "exam") ||
-               !matches(item, settings, "section") || !matches(item, settings, "topic");
-    });
-    rows.erase(excluded, rows.end());
-    if (settings.value("adaptive", false)) {
+        return allowed && matches(item, settings, "exam") && matches(item, settings, "section") &&
+               matches(item, settings, "topic") && eligible(item);
+    };
+    const bool adaptive = settings.value("adaptive", false);
+    const auto limit = adaptive || settings.contains("groups") ? 0 : count;
+    auto rows = read_bank(db, progress, true, accept, limit);
+    if (adaptive) {
         std::map<int64_t, int> priority;
         each_attempt(db, {}, [&](const Json &attempt) {
             const auto &states = attempt.at("result").at("states");
@@ -557,7 +563,7 @@ Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progr
     if (op == "question.import")
         return import_questions(db, request, progress);
     if (op == "question.list")
-        return bank(db, progress);
+        return read_bank(db, progress, false, [](const Json &) { return true; });
     if (op == "question.export") {
         Statement count(db, "SELECT count(*) FROM question");
         count.row();
@@ -635,12 +641,10 @@ Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progr
         return {{"linked", true}};
     }
     if (op == "concept.exact") {
-        auto rows = bank(db, progress, true);
+        auto rows = read_bank(db, progress, true, eligible);
         std::map<std::string, Json> groups;
         for (const auto &row : rows) {
             const auto &item = row.at("question");
-            if (!eligible(item))
-                continue;
             auto options = choices(item);
             auto answers = key(item);
             if (!options.empty()) {
