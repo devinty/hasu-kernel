@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <string_view>
 #include "hasu_kernel.h"
 
 namespace hasu {
@@ -28,7 +29,17 @@ inline int bounded_integer(const Json &value, int low, int high) {
     return static_cast<int>(number);
 }
 
+inline int64_t nonnegative_integer(const Json &value) {
+    require(value.is_number_integer() && (!value.is_number_unsigned() ||
+            value.get<uint64_t>() <= INT64_MAX), "expected signed 64-bit integer");
+    auto number = value.get<int64_t>();
+    require(number >= 0, "expected nonnegative integer");
+    return number;
+}
+
+Json parse_json(std::string_view input, bool strict = true, int limit = 256);
 Json parse_import(std::string input);
+Json project_context(const Json &source);
 Json project_question(const Json &source);
 std::string kind(const Json &question);
 Json choices(const Json &question);

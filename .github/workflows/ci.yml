@@ -9,14 +9,15 @@ jobs:
     strategy:
       matrix:
         shared: ['OFF', 'ON']
+        config: [Debug, Release]
     steps:
       - run: apt-get update && apt-get install -y git ca-certificates cmake ninja-build build-essential libsqlite3-dev nlohmann-json3-dev libicu-dev
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: cmake -S . -B build -G Ninja -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DBUILD_SHARED_LIBS=${{ matrix.shared }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
       - run: cmake --install build --prefix "$PWD/stage"
-      - run: cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/stage"
+      - run: cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_PREFIX_PATH="$PWD/stage"
       - run: cmake --build consumer && ctest --test-dir consumer --output-on-failure
   sanitizers:
     runs-on: ubuntu-24.04
@@ -26,8 +27,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: >
           cmake -S . -B sanitized -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer"
-          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
           "-DCMAKE_EXE_LINKER_FLAGS=-no-pie"
       - run: cmake --build sanitized
       - run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir sanitized --output-on-failure

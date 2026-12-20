@@ -29,3 +29,27 @@ Each response object accepts selection, optional checked, optional grade and opt
 Marking supports correct, wrong as a nonnegative deduction, and blank. With profileScoring, it also supports partial, selectionPenalty and domains. Results include correct, wrong, blank, pending, total, gradable, points, maxPoints, penalty, partialPoints, ordered sections and states, and completedAt in UTC epoch milliseconds.
 
 Accept additive response fields. ABI 1 preserves symbols, statuses, ownership and existing operation semantics. Breaking binary changes require a new ABI and shared-library major. Breaking payload changes require distinct versioned operations or an explicit contract version. Coordinate changes with Desktop before merging and update its dependency pin and integration test.
+
+## Integration candidate clarifications
+
+- Use unique JSON object keys. The parser limits nesting depth to 256,
+  with a separate limit of 128 levels for question collections. Invalid
+  requests return HASU_INVALID. Malformed stored JSON and inconsistent
+  attempt array lengths return HASU_STORAGE.
+- Session and row identifiers and review timestamps must be nonnegative
+  integers within signed 64-bit range. Review timestamps are capped at
+  253402300799999. Repetition and interval counters saturate at 1000000
+  and ease at 1000 so the output can be reused as previous state.
+- A positive allocation needs positive total weight. Typed responses
+  containing only whitespace follow empty-selection rules. An empty
+  selection is blank unless checked is true, in which case it is wrong.
+  Supply checked as a boolean. Numerical answers use a decimal point
+  independent of the process locale. A score outside finite double range
+  fails completion and leaves the session open.
+- Selection reports rows scanned against bank size and can finish early.
+  Use the return status to determine completion. No final callback at
+  100 percent is guaranteed.
+
+The C header, status numbers, memory ownership, operation names and JSON
+response shapes are unchanged. Existing results are never rescored.
+Desktop should exercise these validation and progress cases before merging.
