@@ -32,5 +32,14 @@ Repeat in fresh directories for Debug and static builds. Use
 Shared consumers need compatible runtime libraries.
 
 The current integration candidate retains the alpha version string, ABI 1
-and schema 2. Pin a verified Git commit for integration. See the
+and upgrades workspaces to schema 4. Back up before opening. Pin a verified Git commit for integration. See the
 [changelog](CHANGELOG.md) for validation changes and release gates.
+
+## Import regression tests
+
+The hardening test exercises JSON arrays, nested collections, JSON Lines
+and CSV against temporary SQLite workspaces. It also covers representative
+legacy aliases and a fancy.ai schema 1 profile. Run the larger version
+with `./build-release/kernel_hardening --stress` after building tests.
+It checks 10,000 records per format, cancellation at the final row,
+export and reimport, scoring, analytics, reopening and SQLite integrity.

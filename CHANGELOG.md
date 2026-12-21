@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased · ABI 1 · schema 2
+## Unreleased · ABI 1 · schema 4
+
+### Desktop workflows
+
+- Add indexed question pages, revisions, reversible deletion, ordered sets,
+  exact-row practice, snapshot review, recent results, historical breakdowns
+  and due retrieval. See [Desktop integration](API.md#desktop-workflow-candidate).
+
+### Import compatibility
+
+- A nested bank with a generic `text` heading and `questions` now imports
+  its children when no specific prompt field is populated. An option list
+  on a promptless record can no longer create questions from option text.
+- Null and blank alias fields give way to populated alternatives. For
+  example, an empty CSV `Correct` cell no longer masks a typed `Answer`.
+  Source records keep their original fields and cell values.
+- These corrections apply on import. Existing scoring projections, snapshots
+  and results are unchanged. Reimporting an affected source can therefore
+  yield different eligibility or grading. Import appends records, including
+  duplicates. Do not automatically reimport into an existing workspace.
+- No Desktop API or schema changes are required. Preserve JSON object
+  order when transferring dictionary choices because choice indices depend
+  on it. Question export carries original records and inherited context.
+  Use a workspace backup to preserve history and results.
 
 ### Release audit
 
@@ -23,10 +46,9 @@
 
 ### Compatibility and release gates
 
-No new C symbols, dependencies or schema migration. Schema 1 upgrades
-transactionally to schema 2. Schema 2 stays in place. The independent
-schema 3 development branch is outside this release line. Do not open
-schema 3 workspaces with this build or manually lower their version.
+No new C symbols or dependencies. Schemas 1 through 3 upgrade atomically
+to schema 4. Back up before opening. Older binaries reject schema 4.
+Never manually lower the version.
 
 Review [API changes](API.md#integration-candidate-clarifications) with
 Desktop before merging. Test existing workspaces, cancellation, whitespace

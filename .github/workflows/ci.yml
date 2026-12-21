@@ -16,6 +16,9 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DBUILD_SHARED_LIBS=${{ matrix.shared }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Stress four import formats with 10000 records each
+        if: matrix.config == 'Release' && matrix.shared == 'ON'
+        run: ./build/kernel_hardening --stress
       - run: cmake --install build --prefix "$PWD/stage"
       - run: cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_PREFIX_PATH="$PWD/stage"
       - run: cmake --build consumer && ctest --test-dir consumer --output-on-failure

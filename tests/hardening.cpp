@@ -8,6 +8,7 @@
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <string_view>
 
 using Json = nlohmann::json;
 using Workspace = std::unique_ptr<hasu_workspace, decltype(&hasu_close)>;
@@ -42,6 +43,142 @@ void sql(const std::string &path, const char *statement) {
     CHECK(sqlite3_exec(db.get(), statement, nullptr, nullptr, nullptr) == SQLITE_OK);
 }
 
+void integrity(const std::string &path) {
+    sqlite3 *raw = nullptr;
+    auto status = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
+    CHECK(status == SQLITE_OK);
+    int rows = 0;
+    auto ok = [](void *context, int count, char **values, char **) {
+        ++*static_cast<int *>(context);
+        return count != 1 || !values[0] || std::string_view(values[0]) != "ok" ? 1 : 0;
+    };
+    CHECK(sqlite3_exec(raw, "PRAGMA integrity_check; PRAGMA foreign_key_check;", ok, &rows, nullptr) == SQLITE_OK);
+    CHECK(rows == 1);
+}
+
+int32_t cancel_last(void *, uint64_t done, uint64_t total) {
+    return total && done == total;
+}
+
+void stress_imports(const std::string &path, int size) {
+    for (std::string_view format : {"array", "nested", "lines", "csv"}) {
+        auto db = open(path);
+        std::string records = format == "csv" ? "id,prompt,type,answer\r\n" : "";
+        for (int i = 0; i < size; ++i) {
+            auto prompt = "Record " + std::to_string(i) + ", 日本語";
+            if (format == "csv") {
+                records += std::to_string(i) + ",\"" + prompt + "\",fill,Ünicode\r\n";
+            } else {
+                if (i)
+                    records += format == "lines" ? '\n' : ',';
+                records += Json{{"id", i}, {"prompt", prompt}, {"type", "fill"}, {"answer", "Ünicode"}}.dump();
+            }
+        }
+        if (format == "array")
+            records = "[" + records + "]";
+        if (format == "nested")
+            records = R"({"exam":"Study","questions":[{"domain":"A","questions":[)" + records + "]}]}";
+        call(db.get(), "question.import", records, HASU_CANCELLED, cancel_last);
+        CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 0);
+        CHECK(call(db.get(), "question.import", records).at("added") == size);
+        auto tail = call(db.get(), "question.page", Json{{"after",size-2},{"limit",1},{"type","fill"}}.dump());
+        CHECK(tail.at("next") == size-1);
+        call(db.get(), "question.export", "{}", HASU_CANCELLED, cancel_last);
+        const auto bank = call(db.get(), "question.export", "{}");
+        CHECK(bank.at("questions").size() == static_cast<size_t>(size));
+        auto copy = open(":memory:");
+        CHECK(call(copy.get(), "question.import", bank.dump()).at("added") == size);
+        CHECK(call(copy.get(), "question.export", "{}") == bank);
+        CHECK(call(db.get(), "exam.start", R"({"count":2})") == call(copy.get(), "exam.start", R"({"count":2})"));
+        const auto completion = R"({"session":1,"responses":[{"selection":["ünicode"]},{"selection":["other"]}]})";
+        auto result = call(db.get(), "exam.complete", completion);
+        CHECK(result.at("correct") == 1 && result.at("wrong") == 1);
+        CHECK(call(copy.get(), "exam.complete", completion).at("states") == result.at("states"));
+        const auto history = call(db.get(), "attempt.history", "{}");
+        const auto analytics = call(db.get(), "learning.analytics", "{}");
+        CHECK(call(copy.get(), "learning.analytics", "{}") == analytics);
+        call(db.get(), "question.import", R"([{"prompt":"insert"},{"prompt":"rollback","type":"bad"}])", HASU_INVALID);
+        db.reset();
+        integrity(path);
+        db = open(path);
+        CHECK(call(db.get(), "question.export", "{}") == bank);
+        CHECK(call(db.get(), "attempt.history", "{}") == history);
+        CHECK(call(db.get(), "exam.result", R"({"session":1})").at("result") == result);
+        CHECK(call(db.get(), "learning.analytics", "{}") == analytics);
+        db.reset();
+        CHECK(std::filesystem::remove(path));
+        std::cout << format << " passed with " << size << " records\n";
+    }
+}
+
+void import_parity() {
+    auto db = open(":memory:");
+    const auto nested = R"({
+        "text":"Bank heading","examName":"Practice","passage":"水 🌍",
+        "questions":[{"domain":"Language","module":"Basics","questions":[
+          {"uid":"same","questionText":"Pick","options":{"B":"blue","A":"red"},"answer":"A"},
+          {"uid":"same","stem":"Pick","alternatives":["red","blue"],"correctIndex":0},
+          {"questionBody":"Many","answerChoices":[{"id":"left","label":"one"},{"id":"right","label":"two"},
+             {"label":"three"}],"correctAnswers":["left","right"]},
+          {"statement":"Flag","answers":[{"text":"yes","isCorrect":true},{"text":"no"}]},
+          {"prompt":"Ambiguous","choices":["same","same"],"correctAnswerText":"same"},
+          {"prompt":"No key"}
+        ]}]
+    })";
+    CHECK(call(db.get(), "question.import", nested).at("added") == 6);
+    const auto lines = "\xef\xbb\xbf" R"({"prompt":"Truth","type":"true_false","answer":false}
+
+{"prompt":"Value","type":"numeric","solution":"-3.5","tolerance":0.125}
+{"prompt":"Manual","type":"essay","rubric":"Keep me"})";
+    CHECK(call(db.get(), "question.import", lines).at("added") == 3);
+    const auto csv = "\xef\xbb\xbfPrompt,Type,Correct,Answer,Options,Notes\r\n"
+                     "\"A, \"\"word\"\"\r\n🌿\",fill_in_the_blank,,ÄPFEL,, keep  \r\n"
+                     "CSV,choice,[1],,\"[\"\"x\"\",\"\"y\"\"]\",last  ";
+    CHECK(call(db.get(), "question.import", csv).at("added") == 2);
+    const auto exported = call(db.get(), "question.export", "{}");
+    CHECK(exported.at("questions").at(9).at("Notes") == " keep  ");
+    CHECK(exported.at("questions").at(10).at("Notes") == "last  ");
+    // Keep dictionary insertion order in the wire representation.
+    char *raw = nullptr;
+    CHECK(hasu_call(db.get(), "question.export", "{}", nullptr, nullptr, &raw, nullptr) == HASU_OK);
+    std::unique_ptr<char, decltype(&hasu_free)> wire(raw, &hasu_free);
+    auto copy = open(":memory:");
+    CHECK(call(copy.get(), "question.import", wire.get()).at("added") == 11);
+    CHECK(call(copy.get(), "question.export", "{}") == exported);
+    for (auto *workspace : {db.get(), copy.get()}) {
+        CHECK(call(workspace, "concept.exact", "{}") == Json::parse("[[1,2]]"));
+        call(workspace, "exam.start", R"({"count":10})", HASU_CONFLICT);
+        auto exam = call(workspace, "exam.start", R"({"count":9})");
+        const auto &items = exam.at("questions");
+        CHECK(items.at(0).at("choices") == Json::array({"blue","red"}));
+        CHECK(items.at(2).at("multiple") == true);
+        CHECK(items.at(3).at("scenario") == "水 🌍" && items.at(3).at("section") == "Language");
+        CHECK(items.at(7).at("prompt") == "A, \"word\"\r\n🌿");
+        auto result = call(workspace, "exam.complete", R"({"session":1,"responses":[
+            {"selection":[1],"confidence":"Certain"},{"selection":[0]},{"selection":[1,0]},
+            {"selection":[0]},{"selection":[1]},{"selection":["-3.375"]},{"selection":["draft"]},
+            {"selection":["　äpfel "]},{"selection":[0]}]})");
+        CHECK(result.at("states") == Json::array({"correct","correct","correct","correct","correct",
+                                                 "correct","pending","correct","wrong"}));
+        CHECK(result.at("points") == 7 && result.at("maxPoints") == 8);
+        auto analytics = call(workspace, "learning.analytics", "{}");
+        CHECK(analytics.at("graded") == 8 && analytics.at("correct") == 7 && analytics.at("attemptedRows") == 8);
+        CHECK(analytics.at("confidence").at("Certain").at("correct") == 1);
+        call(workspace, "profile.save", R"({"format":"fancy.ai-exam-profile","schemaVersion":1,"id":"legacy",
+          "count":4,"bankExam":"Practice","domainMode":"equal","types":["choice"],"marking":{"correct":2},
+          "domains":[{"name":"Display","bankLabel":"Language","moduleMode":"equal",
+                      "modules":[{"name":"Topic","bankLabel":"Basics"}]}]})");
+        CHECK(call(workspace, "exam.start", R"({"profile":"legacy"})").at("questions").size() == 4);
+    }
+    for (const auto &input : {R"([{"prompt":"valid"},{"choices":[{"text":"not a question"}],"correct":0}])",
+             R"({"prompt":"","options":[{"label":"x","text":"nested"}]})",
+             "{\"prompt\":\"one\"}\n{\"prompt\":", "Prompt,Type\r\nOK,fill\r\n,choice",
+             "Prompt,prompt\nA,B", "Prompt,Type\nOK,fill\n\"open,choice", "Prompt\n\xff"})
+        call(db.get(), "question.import", input, HASU_INVALID);
+    CHECK(call(db.get(), "question.export", "{}") == exported);
+}
+
 void boundaries() {
     auto db = open(":memory:");
     for (auto input : {R"({"rating":"Good","now":1e99})", R"({"rating":"Good","now":0.5})",
@@ -70,8 +207,104 @@ void boundaries() {
     CHECK(call(db.get(), "attempt.history", "{}").size() == 1);
 }
 
-int main() try {
-    boundaries();
+void workflows(const std::string &path) {
+    auto handle = open(path);
+    auto db = handle.get();
+    call(db, "question.import", R"({"section":"Science","questions":[
+        {"uid":"A","prompt":"Cell%_!","type":"fill","correct":"old","extra":[1]},
+        {"prompt":"Cell%_!","type":"fill","correct":"old"},
+        {"prompt":"CellX"}]})");
+    const auto filter = R"({"section":"Science","type":"fill","search":"cell%_!","limit":1})";
+    auto page = call(db, "question.page", filter);
+    CHECK(page.at("next") == 1 && page.at("items").size() == 1);
+    CHECK(page["items"][0]["context"]["section"] == "Science");
+    auto query = Json::parse(filter);
+    query["after"] = page.at("next");
+    page = call(db, "question.page", query.dump());
+    CHECK(page.at("next").is_null() && page["items"][0]["row"] == 2);
+    for (auto bad : {R"({"limit":0})", R"({"limit":1001})", R"({"after":0.1})", R"({"deleted":1})"})
+        call(db, "question.page", bad, HASU_INVALID);
+    call(db, "question.page", "{}", HASU_CANCELLED, cancel);
+    call(db, "concept.link", R"({"first":1,"second":2})");
+    CHECK(call(db, "concept.exact", "{}").size() == 1);
+    call(db, "study.save", R"({"id":"set","rows":[2,1]})");
+    call(db, "study.save", R"({"id":"set","rows":[1,1]})", HASU_INVALID);
+    call(db, "study.save", R"({"id":"set","rows":[4]})", HASU_NOT_FOUND);
+    call(db, "study.save", R"({"id":"set","rows":[2]})", HASU_CANCELLED, cancel);
+    CHECK(call(db, "study.list", "{}") == Json::parse(R"([{"id":"set","count":2}])"));
+    CHECK(call(db, "question.page", R"({"study":"set","search":"ell","contains":true})").at("items").size() == 2);
+    auto set = call(db, "study.get", R"({"id":"set"})");
+    CHECK(set.at("rows") == Json::array({2,1}));
+    call(db, "exam.practice", R"({"rows":[3]})", HASU_CONFLICT);
+    call(db, "exam.practice", R"({"rows":[1,1]})", HASU_INVALID);
+    call(db, "exam.practice", R"({"rows":[1]})", HASU_CANCELLED, cancel);
+    auto exam = call(db, "exam.practice", set.dump());
+    CHECK(exam.at("session") == 1 && !exam["questions"][0].contains("correct"));
+    const auto session = R"({"session":1})";
+    call(db, "exam.review", session, HASU_CONFLICT);
+    const auto edit = R"({"row":1,"revision":1,"question":{"uid":"A","prompt":"New","topic":"Changed","type":"fill","correct":"new","extra":[1]}})";
+    call(db, "question.revise", R"({"row":1,"revision":1,"question":{"prompt":"Lost uid"}})", HASU_INVALID);
+    call(db, "question.revise", edit, HASU_CANCELLED, cancel);
+    CHECK(call(db, "question.revise", edit).at("revision") == 2);
+    call(db, "question.revise", edit, HASU_CONFLICT);
+    CHECK(call(db, "question.page", R"({"section":"Science","search":"New"})")["items"][0]["question"]["extra"][0] == 1);
+    for (int row : {2,1})
+        call(db, "review.record", Json{{"row",row},{"now",0},{"rating","Again"}}.dump());
+    CHECK(call(db, "review.due", R"({"now":599999})").empty());
+    auto queue = call(db, "review.due", R"({"now":600000,"limit":1})");
+    CHECK(queue.size() == 1 && queue[0]["row"] == 1 && !queue[0]["question"].contains("correct"));
+    call(db, "review.due", R"({"now":600000})", HASU_CANCELLED, cancel);
+    call(db, "question.delete", R"({"row":1,"revision":1})", HASU_CONFLICT);
+    CHECK(call(db, "question.delete", R"({"row":1,"revision":2})").at("revision") == 3);
+    CHECK(call(db, "workspace.summary", "{}").at("questionCount") == 2);
+    CHECK(call(db, "question.list", "{}").size() == 2);
+    CHECK(call(db, "question.export", "{}").at("questions").size() == 2);
+    CHECK(call(db, "concept.list", "{}").empty());
+    CHECK(call(db, "review.due", R"({"now":600000})")[0]["row"] == 2);
+    call(db, "review.record", R"({"row":1,"rating":"Good","now":1})", HASU_CONFLICT);
+    call(db, "exam.practice", set.dump(), HASU_CONFLICT);
+    call(db, "exam.start", R"({"count":2})", HASU_CONFLICT);
+    auto result = call(db, "exam.complete", R"({"session":1,"responses":[{"selection":["old"]},{"selection":["old"]}]})");
+    CHECK(result.at("correct") == 2);
+    handle.reset();
+    handle = open(path);
+    db = handle.get();
+    auto review = call(db, "exam.review", session);
+    CHECK(review.at("rows") == set.at("rows") && review.at("result") == result);
+    CHECK(review["questions"][1]["prompt"] == "Cell%_!");
+    CHECK(call(db, "learning.analytics", "{}").at("correct") == 2);
+    CHECK(call(db, "question.page", R"({"deleted":true})")["items"][0]["revision"] == 3);
+    call(db, "question.restore", R"({"row":1,"revision":3})");
+    CHECK(call(db, "question.revisions", R"({"row":1})").size() == 4);
+    CHECK(call(db, "concept.list", "{}").size() == 1);
+    CHECK(call(db, "review.due", R"({"now":600000})").size() == 2);
+    CHECK(call(db, "exam.practice", set.dump())["questions"][1]["prompt"] == "New");
+    call(db, "exam.complete", R"({"session":2,"responses":[{},{}]})");
+    auto latest = call(db, "attempt.page", R"({"limit":1})");
+    CHECK(latest["items"][0]["session"] == 2 && latest.at("next") == 2);
+    auto earlier = call(db, "attempt.page", R"({"before":2})");
+    CHECK(earlier.at("next").is_null() && earlier["items"][0]["result"] == result);
+    auto bins = call(db, "learning.breakdown", R"({"by":"topic"})");
+    CHECK(bins == Json::parse(R"([{"label":"","total":3,"graded":2,"correct":2},
+                                  {"label":"Changed","total":1,"graded":0,"correct":0}])"));
+    CHECK(call(db, "learning.breakdown", Json{{"by","section"},{"until",result.at("completedAt")}}.dump()).empty());
+    call(db, "learning.breakdown", R"({"by":"topic","from":2,"until":2})", HASU_INVALID);
+    call(db, "learning.breakdown", R"({"by":"exam"})", HASU_CANCELLED, cancel);
+    call(db, "study.delete", R"({"id":"set"})");
+    call(db, "study.get", R"({"id":"set"})", HASU_NOT_FOUND);
+    handle.reset();
+    // Recreate the development schema's revision storage before upgrading.
+    sql(path, "DROP INDEX active_questions; DROP INDEX review_due; DROP TABLE study_set;"
+              "ALTER TABLE question DROP COLUMN deleted; PRAGMA user_version=3;");
+    handle = open(path);
+    CHECK(call(handle.get(), "question.revisions", R"({"row":1})").size() == 4);
+    CHECK(call(handle.get(), "exam.review", session) == review);
+    handle.reset();
+    integrity(path);
+    std::filesystem::remove(path);
+}
+
+int main(int argc, char **argv) try {
     const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path = (std::filesystem::temp_directory_path() /
                        ("hasu-hardening-" + std::to_string(token) + ".sqlite3")).string();
@@ -79,6 +312,15 @@ int main() try {
         std::string path;
         ~Cleanup() { std::error_code error; std::filesystem::remove(path, error); }
     } cleanup{path};
+    if (argc == 2) {
+        CHECK(std::string_view(argv[1]) == "--stress");
+        stress_imports(path, 10000);
+        return 0;
+    }
+    workflows(path);
+    boundaries();
+    import_parity();
+    stress_imports(path, 250);
     char *error = nullptr, *result = nullptr;
     hasu_workspace *invalid = nullptr;
     CHECK(hasu_open(nullptr, &invalid, &error) == HASU_INVALID);
@@ -143,19 +385,46 @@ int main() try {
     CHECK(call(db.get(), "learning.analytics", "{}").at("retention") == Json({{"graded", 1}, {"correct", 1}}));
     CHECK(call(db.get(), "exam.start", R"({"adaptive":true})").at("questions").at(0).at("prompt") == "Other");
 
+    const auto previousHistory = call(db.get(), "attempt.history", "{}");
+    const auto previousResult = call(db.get(), "exam.result", R"({"session":2})");
     // Force the legacy tie path: schema 1 could only reconstruct an ID tie-break.
     db.reset();
+    sql(path, "DROP INDEX active_questions; DROP INDEX review_due; DROP TABLE study_set;"
+              "ALTER TABLE question DROP COLUMN deleted; DROP TABLE archive;"
+              "ALTER TABLE question DROP COLUMN revision;");
+    for (std::string field : {"exam", "section", "topic", "type", "prompt"})
+        sql(path, ("DROP INDEX question_" + field + "; ALTER TABLE question DROP COLUMN " + field).c_str());
+    sql(path, "PRAGMA user_version=2; CREATE TABLE study_set(dummy);");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
+    sql(path, "DROP TABLE study_set;");
+    std::filesystem::copy_file(path, path + ".v2");
+    {
+        auto upgraded = open(path + ".v2");
+        CHECK(call(upgraded.get(), "attempt.history", "{}") == previousHistory);
+        CHECK(call(upgraded.get(), "question.export", "{}") == bank);
+        CHECK(call(upgraded.get(), "question.page", "{}")["items"][0]["revision"] == 1);
+    }
+    std::filesystem::remove(path + ".v2");
     sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
               "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1;");
     // Fail after ALTER TABLE. A retry must still see the unmodified legacy schema.
     sql(path, "CREATE INDEX session_chronology ON session(id)");
     CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
     sql(path, "DROP INDEX session_chronology");
+    integrity(path);
     db = open(path);
     CHECK(call(db.get(), "question.export", "{}") == bank);
     CHECK(call(db.get(), "attempt.history", "{}").at(0).at("session") == 3);
     CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 2);
 
+    auto migrated = call(db.get(), "attempt.history", "{}");
+    // IDs 1 and 2 tied. Only the legacy tie-break order changes.
+    CHECK(migrated == Json::array({previousHistory.at(0), previousHistory.at(2), previousHistory.at(1)}));
+    db.reset();
+    integrity(path);
+    db = open(path);
+    CHECK(call(db.get(), "attempt.history", "{}") == migrated);
+    CHECK(call(db.get(), "exam.result", R"({"session":2})") == previousResult);
     std::barrier start(2);
     std::atomic<int> writes = 0;
     auto worker = [&] {
