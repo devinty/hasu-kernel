@@ -53,3 +53,92 @@ Accept additive response fields. ABI 1 preserves symbols, statuses, ownership an
 The C header, status numbers, memory ownership, operation names and JSON
 response shapes are unchanged. Existing results are never rescored.
 Desktop should exercise these validation and progress cases before merging.
+
+## Desktop workflow candidate
+
+These operations extend ABI 1. Existing symbols, ownership, statuses and operation
+shapes are unchanged. See [Desktop handoff and audit](ROADMAP.md). **Back up
+closed workspaces before opening them.** Opening schemas 1, 2 or the development
+schema 3 migrates them to schema 4 in one transaction. Older binaries reject
+schema 4. Restore a backup to downgrade. A question export omits deleted rows,
+revisions, sets, schedules, sessions and links.
+
+Use JSON objects and workspace row numbers throughout. Preserve integer
+precision across the worker boundary. Missing required fields and bad input
+types return HASU_INVALID. Unknown operations and missing requested records
+return HASU_NOT_FOUND. New paged reads accept limit 1–1000 (default 100).
+Callbacks can report zero total. SQL filtering can delay cancellation until
+another matching row. Each call sees a separate snapshot.
+
+### Bank browser and editing
+
+- `question.page` accepts `{"section":"A","search":"cell","limit":50}`.
+  Returns `{"items":[{"row":7,"revision":1,"question":{…},"context":{…}}],"next":7}`
+  when more rows exist. Pass next as exclusive after (default 0) with the same
+  filters until next is null. Restart after changes. Ordering is ascending row.
+  Exact projected exam, section, topic, canonical type and study (saved set ID)
+  combine with AND. An unknown set matches nothing. Search is a literal prompt
+  prefix, up to 4096 UTF-8 bytes without NUL. SQLite LIKE folds ASCII case only.
+  Percent, underscore and exclamation mark are literal. Set contains to true for
+  substring search, which may scan the bank. Deleted defaults to false. Use
+  `{"deleted":true}` for the trash only.
+- `question.revise` takes row, revision and a complete replacement question.
+  Copy the original object, including unknown fields and dictionary order.
+  Keep id and uid unchanged. Edit the source aliases in place. Inherited context
+  stays attached, with explicit nonempty values taking precedence. Import
+  validation applies, so an unresolved key can still exclude a row from exams.
+- `question.delete` and `question.restore` take `{"row":7,"revision":2}`.
+  All three writes return row and the new revision. Each increments the
+  revision, including visibility changes. On HASU_CONFLICT refresh and let
+  the user reconcile stale edits or visibility changes. Never silently retry.
+  `question.revisions` takes row and returns ascending {revision, question}
+  entries including the current one. Visibility changes can repeat payloads.
+  To undo an edit, resubmit an old value against the current revision.
+- Deletion hides a row from active lists, counts, export, selection, duplicate
+  groups, links and due queues. It blocks new links, edits and review ratings.
+  Restoration reuses the row, links and schedule. Existing sessions, evidence
+  and set membership survive edits and deletion. This is reversible removal
+  and retains the full content on disk.
+
+### Ordered study sets and practice
+
+| Operation | Request | Response |
+| --- | --- | --- |
+| study.save | `{"id":"Revision","rows":[9,2]}` | `{"id":"Revision","count":2}` |
+| study.list | `{}` | Array of id and count objects in ID order |
+| study.get | `{"id":"Revision"}` | id and ordered rows |
+| study.delete | `{"id":"Revision"}` | id only. Questions survive |
+| exam.practice | `{"rows":[9,2],"marking":{"wrong":0.25}}` | Same session and learner questions as exam.start |
+
+Saving replaces membership atomically by nonblank string ID. Empty sets are
+allowed. Both save and practice accept up to 10,000 distinct active rows.
+Practice requires at least one, uses current projections in supplied order,
+and accepts optional native marking. Use exam.start for profiles, quotas or
+adaptive selection. Pass study.get output directly to exam.practice. A deleted
+member or ineligible practice item conflicts without creating a partial exam.
+Use question.page with study and deleted to resolve missing members. Counts
+include hidden members. Concurrent set saves use last writer wins.
+
+### Results and review
+
+- `attempt.page` returns items of {session, order, result}, newest completion
+  sequence first. Pass next as exclusive before until null. This order can
+  differ from attempt.history after a clock change. No snapshots or responses
+  are loaded. Use small limits for long exams because results include states.
+- `exam.review` takes session and returns session, rows, questions, responses
+  and result. An open session returns HASU_CONFLICT. Align all arrays by
+  index with result.states. Questions are the original scoring projections
+  including keys, independent of current bank content. Arbitrary source fields
+  such as explanation may be absent. For retry, select wrong or blank rows
+  and submit them to exam.practice. Never derive old scores from current keys.
+- `learning.breakdown` takes by (exam, section, topic or type) and optional
+  inclusive from and exclusive until UTC epoch milliseconds. Returns an array
+  of {label, total, graded, correct} sorted by label using snapshot labels.
+  Empty labels group together. Total counts every presentation, graded counts
+  correct and wrong. Show accuracy only when graded is positive.
+- `review.due` takes now in UTC epoch milliseconds and optional limit. Returns
+  an array of {row, schedule, question} with learner-facing content ordered
+  by due then row, including due equal to now. Only previously recorded rows
+  appear. Use exam.practice for eligible rows, then exam.review for feedback.
+  Call review.record for each explicit learner rating and refresh the queue.
+  Reading or completing an exam never advances a schedule.

@@ -32,7 +32,7 @@ Repeat in fresh directories for Debug and static builds. Use
 Shared consumers need compatible runtime libraries.
 
 The current integration candidate retains the alpha version string, ABI 1
-and schema 2. Pin a verified Git commit for integration. See the
+and upgrades workspaces to schema 4. Back up before opening. Pin a verified Git commit for integration. See the
 [changelog](CHANGELOG.md) for validation changes and release gates.
 
 ## Import regression tests

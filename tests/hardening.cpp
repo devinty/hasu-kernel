@@ -82,6 +82,8 @@ void stress_imports(const std::string &path, int size) {
         call(db.get(), "question.import", records, HASU_CANCELLED, cancel_last);
         CHECK(call(db.get(), "workspace.summary", "{}").at("questionCount") == 0);
         CHECK(call(db.get(), "question.import", records).at("added") == size);
+        auto tail = call(db.get(), "question.page", Json{{"after",size-2},{"limit",1},{"type","fill"}}.dump());
+        CHECK(tail.at("next") == size-1);
         call(db.get(), "question.export", "{}", HASU_CANCELLED, cancel_last);
         const auto bank = call(db.get(), "question.export", "{}");
         CHECK(bank.at("questions").size() == static_cast<size_t>(size));
@@ -205,6 +207,103 @@ void boundaries() {
     CHECK(call(db.get(), "attempt.history", "{}").size() == 1);
 }
 
+void workflows(const std::string &path) {
+    auto handle = open(path);
+    auto db = handle.get();
+    call(db, "question.import", R"({"section":"Science","questions":[
+        {"uid":"A","prompt":"Cell%_!","type":"fill","correct":"old","extra":[1]},
+        {"prompt":"Cell%_!","type":"fill","correct":"old"},
+        {"prompt":"CellX"}]})");
+    const auto filter = R"({"section":"Science","type":"fill","search":"cell%_!","limit":1})";
+    auto page = call(db, "question.page", filter);
+    CHECK(page.at("next") == 1 && page.at("items").size() == 1);
+    CHECK(page["items"][0]["context"]["section"] == "Science");
+    auto query = Json::parse(filter);
+    query["after"] = page.at("next");
+    page = call(db, "question.page", query.dump());
+    CHECK(page.at("next").is_null() && page["items"][0]["row"] == 2);
+    for (auto bad : {R"({"limit":0})", R"({"limit":1001})", R"({"after":0.1})", R"({"deleted":1})"})
+        call(db, "question.page", bad, HASU_INVALID);
+    call(db, "question.page", "{}", HASU_CANCELLED, cancel);
+    call(db, "concept.link", R"({"first":1,"second":2})");
+    CHECK(call(db, "concept.exact", "{}").size() == 1);
+    call(db, "study.save", R"({"id":"set","rows":[2,1]})");
+    call(db, "study.save", R"({"id":"set","rows":[1,1]})", HASU_INVALID);
+    call(db, "study.save", R"({"id":"set","rows":[4]})", HASU_NOT_FOUND);
+    call(db, "study.save", R"({"id":"set","rows":[2]})", HASU_CANCELLED, cancel);
+    CHECK(call(db, "study.list", "{}") == Json::parse(R"([{"id":"set","count":2}])"));
+    CHECK(call(db, "question.page", R"({"study":"set","search":"ell","contains":true})").at("items").size() == 2);
+    auto set = call(db, "study.get", R"({"id":"set"})");
+    CHECK(set.at("rows") == Json::array({2,1}));
+    call(db, "exam.practice", R"({"rows":[3]})", HASU_CONFLICT);
+    call(db, "exam.practice", R"({"rows":[1,1]})", HASU_INVALID);
+    call(db, "exam.practice", R"({"rows":[1]})", HASU_CANCELLED, cancel);
+    auto exam = call(db, "exam.practice", set.dump());
+    CHECK(exam.at("session") == 1 && !exam["questions"][0].contains("correct"));
+    const auto session = R"({"session":1})";
+    call(db, "exam.review", session, HASU_CONFLICT);
+    const auto edit = R"({"row":1,"revision":1,"question":{"uid":"A","prompt":"New","topic":"Changed","type":"fill","correct":"new","extra":[1]}})";
+    call(db, "question.revise", R"({"row":1,"revision":1,"question":{"prompt":"Lost uid"}})", HASU_INVALID);
+    call(db, "question.revise", edit, HASU_CANCELLED, cancel);
+    CHECK(call(db, "question.revise", edit).at("revision") == 2);
+    call(db, "question.revise", edit, HASU_CONFLICT);
+    CHECK(call(db, "question.page", R"({"section":"Science","search":"New"})")["items"][0]["question"]["extra"][0] == 1);
+    for (int row : {2,1})
+        call(db, "review.record", Json{{"row",row},{"now",0},{"rating","Again"}}.dump());
+    CHECK(call(db, "review.due", R"({"now":599999})").empty());
+    auto queue = call(db, "review.due", R"({"now":600000,"limit":1})");
+    CHECK(queue.size() == 1 && queue[0]["row"] == 1 && !queue[0]["question"].contains("correct"));
+    call(db, "review.due", R"({"now":600000})", HASU_CANCELLED, cancel);
+    call(db, "question.delete", R"({"row":1,"revision":1})", HASU_CONFLICT);
+    CHECK(call(db, "question.delete", R"({"row":1,"revision":2})").at("revision") == 3);
+    CHECK(call(db, "workspace.summary", "{}").at("questionCount") == 2);
+    CHECK(call(db, "question.list", "{}").size() == 2);
+    CHECK(call(db, "question.export", "{}").at("questions").size() == 2);
+    CHECK(call(db, "concept.list", "{}").empty());
+    CHECK(call(db, "review.due", R"({"now":600000})")[0]["row"] == 2);
+    call(db, "review.record", R"({"row":1,"rating":"Good","now":1})", HASU_CONFLICT);
+    call(db, "exam.practice", set.dump(), HASU_CONFLICT);
+    call(db, "exam.start", R"({"count":2})", HASU_CONFLICT);
+    auto result = call(db, "exam.complete", R"({"session":1,"responses":[{"selection":["old"]},{"selection":["old"]}]})");
+    CHECK(result.at("correct") == 2);
+    handle.reset();
+    handle = open(path);
+    db = handle.get();
+    auto review = call(db, "exam.review", session);
+    CHECK(review.at("rows") == set.at("rows") && review.at("result") == result);
+    CHECK(review["questions"][1]["prompt"] == "Cell%_!");
+    CHECK(call(db, "learning.analytics", "{}").at("correct") == 2);
+    CHECK(call(db, "question.page", R"({"deleted":true})")["items"][0]["revision"] == 3);
+    call(db, "question.restore", R"({"row":1,"revision":3})");
+    CHECK(call(db, "question.revisions", R"({"row":1})").size() == 4);
+    CHECK(call(db, "concept.list", "{}").size() == 1);
+    CHECK(call(db, "review.due", R"({"now":600000})").size() == 2);
+    CHECK(call(db, "exam.practice", set.dump())["questions"][1]["prompt"] == "New");
+    call(db, "exam.complete", R"({"session":2,"responses":[{},{}]})");
+    auto latest = call(db, "attempt.page", R"({"limit":1})");
+    CHECK(latest["items"][0]["session"] == 2 && latest.at("next") == 2);
+    auto earlier = call(db, "attempt.page", R"({"before":2})");
+    CHECK(earlier.at("next").is_null() && earlier["items"][0]["result"] == result);
+    auto bins = call(db, "learning.breakdown", R"({"by":"topic"})");
+    CHECK(bins == Json::parse(R"([{"label":"","total":3,"graded":2,"correct":2},
+                                  {"label":"Changed","total":1,"graded":0,"correct":0}])"));
+    CHECK(call(db, "learning.breakdown", Json{{"by","section"},{"until",result.at("completedAt")}}.dump()).empty());
+    call(db, "learning.breakdown", R"({"by":"topic","from":2,"until":2})", HASU_INVALID);
+    call(db, "learning.breakdown", R"({"by":"exam"})", HASU_CANCELLED, cancel);
+    call(db, "study.delete", R"({"id":"set"})");
+    call(db, "study.get", R"({"id":"set"})", HASU_NOT_FOUND);
+    handle.reset();
+    // Recreate the development schema's revision storage before upgrading.
+    sql(path, "DROP INDEX active_questions; DROP INDEX review_due; DROP TABLE study_set;"
+              "ALTER TABLE question DROP COLUMN deleted; PRAGMA user_version=3;");
+    handle = open(path);
+    CHECK(call(handle.get(), "question.revisions", R"({"row":1})").size() == 4);
+    CHECK(call(handle.get(), "exam.review", session) == review);
+    handle.reset();
+    integrity(path);
+    std::filesystem::remove(path);
+}
+
 int main(int argc, char **argv) try {
     const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path = (std::filesystem::temp_directory_path() /
@@ -218,6 +317,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    workflows(path);
     boundaries();
     import_parity();
     stress_imports(path, 250);
@@ -289,6 +389,22 @@ int main(int argc, char **argv) try {
     const auto previousResult = call(db.get(), "exam.result", R"({"session":2})");
     // Force the legacy tie path: schema 1 could only reconstruct an ID tie-break.
     db.reset();
+    sql(path, "DROP INDEX active_questions; DROP INDEX review_due; DROP TABLE study_set;"
+              "ALTER TABLE question DROP COLUMN deleted; DROP TABLE archive;"
+              "ALTER TABLE question DROP COLUMN revision;");
+    for (std::string field : {"exam", "section", "topic", "type", "prompt"})
+        sql(path, ("DROP INDEX question_" + field + "; ALTER TABLE question DROP COLUMN " + field).c_str());
+    sql(path, "PRAGMA user_version=2; CREATE TABLE study_set(dummy);");
+    CHECK(hasu_open(path.c_str(), &invalid, nullptr) == HASU_STORAGE && !invalid);
+    sql(path, "DROP TABLE study_set;");
+    std::filesystem::copy_file(path, path + ".v2");
+    {
+        auto upgraded = open(path + ".v2");
+        CHECK(call(upgraded.get(), "attempt.history", "{}") == previousHistory);
+        CHECK(call(upgraded.get(), "question.export", "{}") == bank);
+        CHECK(call(upgraded.get(), "question.page", "{}")["items"][0]["revision"] == 1);
+    }
+    std::filesystem::remove(path + ".v2");
     sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
               "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1;");
     // Fail after ALTER TABLE. A retry must still see the unmodified legacy schema.
