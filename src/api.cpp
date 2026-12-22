@@ -417,28 +417,51 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     return {{"added", done}};
 }
 
-std::string export_questions(sqlite3 *db, const Progress &progress) {
+using Output = std::unique_ptr<char, decltype(&std::free)>;
+
+Output export_questions(sqlite3 *db, const Progress &progress) {
     Statement count(db, "SELECT count(*) FROM question WHERE deleted=0");
     count.row();
     auto total = count.integer(0);
     Statement read(db, "SELECT payload,context FROM question WHERE deleted=0 ORDER BY id");
-    std::string output = R"({"questions":[)";
+    // Build in the malloc-owned ABI buffer. Keep ownership until commit,
+    // including on a failed growth, serialization error or cancellation.
+    Output output(nullptr, &std::free);
+    size_t capacity = 0, used = 0;
+    auto append = [&](std::string_view text) {
+        if (text.size() > SIZE_MAX - used - 1) throw std::bad_alloc();
+        size_t needed = used + text.size() + 1;
+        if (needed > capacity) {
+            capacity = std::max(needed, capacity > SIZE_MAX / 2 ? needed : capacity * 2);
+            auto *old = output.release();
+            auto *grown = static_cast<char *>(std::realloc(old, capacity));
+            if (!grown) {
+                std::free(old);
+                throw std::bad_alloc();
+            }
+            output.reset(grown);
+        }
+        std::memcpy(output.get() + used, text.data(), text.size());
+        used += text.size();
+    };
+    append(R"({"questions":[)");
     uint64_t done = 0;
     progress.report(0, total);
     while (read.row()) {
         auto original = read.json(0);
         auto context = read.json(1);
-        if (done) output += ',';
+        if (done) append(",");
         if (context.empty()) {
-            output += original.dump();
+            append(original.dump());
         } else {
             context["questions"] = Json::array();
             context["questions"].push_back(std::move(original));
-            output += context.dump();
+            append(context.dump());
         }
         progress.report(++done, total);
     }
-    output += "]}";
+    append("]}");
+    output.get()[used] = 0;
     return output;
 }
 
@@ -1563,9 +1586,11 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
                            op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
-        auto output = op == "question.export" ? export_questions(workspace->db, progress)
-                                               : dispatch(*workspace, op, input, progress).dump();
-        std::unique_ptr<char, decltype(&std::free)> buffer(duplicate(output.c_str()), &std::free);
+        Output buffer(nullptr, &std::free);
+        if (op == "question.export")
+            buffer = export_questions(workspace->db, progress);
+        else
+            buffer.reset(duplicate(dispatch(*workspace, op, input, progress).dump().c_str()));
         if (!buffer)
             throw std::bad_alloc();
         transaction.commit();
