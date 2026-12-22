@@ -84,5 +84,38 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call("learning.equivalence",now=0)["total"]["current"]["graded"],2)
 
 
+    def test_query(self):
+        a = dict(id=7, prompt="Z", choices=["Straße%_","B"], correct=0,
+                 exam="E", section="A",topic="shared",explanation="X::1")
+        self.call("question.import",questions=[a,dict(a,prompt="A",section="B",id="7"),a,dict(prompt="D")])
+        self.call("study.create",id="s",rows=[1,2,4])
+        self.call("review.record",row=2,rating="Again",now=0)
+        self.call("exam.practice",rows=[1,2])
+        self.call("exam.complete",session=1,responses=[dict(selection=[1],confidence="Certain"),{}])
+        self.call("exam.practice",rows=[3])
+        self.call("exam.complete",session=2,responses=[dict(selection=[0])])
+        def ids(**q):
+            result=[]
+            while True:
+                page=self.call("question.query",limit=1,**q)
+                result.extend(x["row"] for x in page["items"])
+                if page["next"] is None:
+                    return result
+                q.update(after=page["next"],token=page["token"])
+        for sort,order in dict(row=[1,2,3,4],reverse=[4,3,2,1],prompt=[2,4,1,3],
+                               classification=[4,1,3,2],due=[2,1,3,4],recent=[3,1,2,4]).items():
+            self.assertEqual(ids(sort=sort),order)
+        self.assertEqual(ids(study="s",first="wrong",latest="wrong",confidentWrong=True),[1])
+        self.assertEqual(ids(section=["A","C"],topic="shared",duplicate=True),[1,3])
+        self.assertEqual(ids(attempted=True,graded=False,due=True,now=600000,id="7"),[2])
+        self.assertEqual(ids(eligible=False,missing=True,unresolved=True),[4])
+        self.assertEqual(ids(section=[]),[])
+        self.assertEqual(ids(search="STRASSE%_",scope="choices"),[1,2,3])
+        self.assertEqual(ids(search="::",scope="explanation",contains=True),[1,2,3])
+        page=self.call("question.query",limit=1)
+        self.fails(6,"question.query",sort="prompt",after=1,token=page["token"])
+        self.fails(1,"question.query",sort="id; DROP TABLE question")
+
+
 if __name__ == "__main__":
     unittest.main()

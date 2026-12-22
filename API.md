@@ -384,3 +384,24 @@ Historical positions are processed in completion then item order.
 Current coverage counts active groups once and due if any member is due.
 Historical paths are retained. Current regrouping can change after edits,
 so this is retrospective analysis. Default row evidence is unchanged.
+
+## Advanced authoring query
+
+question.query returns the question.summaries shape. All fields are optional.
+Use limit, after and token as for summaries. Unknown fields are invalid.
+Filters combine by AND. Each of exam, section, topic and type accepts
+a string or up to 256 alternatives (empty matches nothing). Other filters
+include study (set name), id (exact serialized source id), deleted (default
+false), eligible, unresolved (inverse eligibility), missing (any blank
+classification), duplicate (active delivered groups), attempted (presented
+in a completed session), graded, first and latest (correct or wrong),
+confidentWrong (latest graded wrong with Certain confidence) and due
+(requires now in UTC ms, inclusive). History uses completion order.
+Search uses the same literal ICU fold as browse, with optional contains
+and scope prompt (default), choices, explanation or all. No normalization.
+Sort is row (default), reverse, classification (exam/section/topic),
+prompt (UTF-8 bytes), recent (newest completed presentation first) or
+due (earliest first, unscheduled last). Ties use ascending row. Row modes
+seek directly. Other modes scan matches with a bounded ordered page and
+reconstruct the pivot by ID. Limit serialized filters to 64 KiB and retained
+order labels to 16 MiB. Tokens include filters, so keep them private.

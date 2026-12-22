@@ -1389,16 +1389,7 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
         if (facets)
             items.push_back({{"label", read.json(0)}, {"count", read.integer(1)}});
         else if (compact) {
-            auto item = read.json(2);
-            const auto &prompt = item.at("prompt").get_ref<const std::string &>();
-            size_t end = std::min<size_t>(160, prompt.size());
-            while (end && end < prompt.size() && (prompt[end] & 0xc0) == 0x80) --end;
-            items.push_back({{"row",read.integer(0)}, {"revision",read.integer(1)},
-                             {"preview",prompt.substr(0,end)}, {"promptBytes",prompt.size()},
-                             {"truncated",end < prompt.size()}, {"type",kind(item)},
-                             {"exam",item.value("exam","")}, {"section",item.value("section","")},
-                             {"topic",item.value("topic","")}, {"optionCount",choices(item).size()},
-                             {"eligible",eligible(item)}, {"deleted",request.value("deleted",false)}});
+            items.push_back(summary(read.integer(0),read.integer(1),read.json(2),request.value("deleted",false)));
         } else
             items.push_back({{"row", read.integer(0)}, {"revision", read.integer(1)},
                              {"question", read.json(2)}, {"context", read.json(3)}});
@@ -1709,12 +1700,14 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     auto db = workspace.db;
     if (op == "question.duplicates") return duplicates(db,request,progress);
     if (op == "learning.equivalence") return hierarchy(db,request,progress,true);
+    if (op == "question.query") return query(workspace,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"question.query",1},
                               {"learning.equivalence",1},
                               {"question.duplicates",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
                               {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
