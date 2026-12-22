@@ -7,8 +7,8 @@ HASU_NOT_FOUND for unknown operations. Use the same serialized worker and
 free output or error with hasu_free. Examples show JSON wire values. Unless
 specified otherwise, invalid input returns HASU_INVALID, absent IDs return
 HASU_NOT_FOUND and database failures return HASU_STORAGE. A nonzero callback
-at any reported step returns HASU_CANCELLED. There is no callback during
-JSON parsing, lock waits or final serialization.
+at any reported step returns HASU_CANCELLED. Import and preview can poll
+during parsing. There is no callback during lock waits or the final ABI transfer.
 
 ## Protect a workspace before opening
 
@@ -134,8 +134,8 @@ No writes, reservations or duplicate suppression. Eligibility means usable
 for selection, including descriptive items. The array contains at most
 the first 100 zero-based flattened source positions excluded from exams.
 Invalid input fails the whole call, with the same validation and error text
-as import. Progress polls with unknown total during collection, then reports
-each record against the full count. Cancellation discards all work. Both
+as import. Progress polls with unknown total before and during parsing and
+collection, then reports each record against the full count. Cancellation discards all work. Both
 paths parse the full request, borrow records and project one item at a time.
 
 Supported input is one JSON record, arrays, nested collections, JSON Lines
@@ -154,9 +154,9 @@ statement and text. Choices include options, alternatives, answers, responses,
 answerChoices and answerOptions. Answer fields include correct, explicit
 index aliases, answer, key and solution. The exact precedence is in
 src/import.cpp. Missing or ambiguous keys may remain unresolved. Nonnumeric
-optional marks or tolerance may remain source-only under legacy projection
-rules. Review imported material before use. A bank has no enforced envelope
-version. Unknown record metadata is kept, arbitrary wrapper metadata is
+optional marks may remain source-only. A nonblank nonnumeric tolerance
+makes a newly projected numerical record unresolved. Review imported material
+before use. A bank has no enforced envelope version. Unknown record metadata is kept, arbitrary wrapper metadata is
 not part of portable export. Only fancy.ai-exam-profile schema 1 is supported
 for portable profiles. Binary documents, spreadsheets, XML and arbitrary
 legacy workspaces have no import contract.
@@ -222,7 +222,7 @@ not reserve rows. Cancellation checks occur while scanning exclusion history,
 every 1,024 bank IDs and per candidate. Each phase can reset progress.
 Retry with the same seed only if workspace data remains unchanged.
 
-### Eligibility filter
+## Eligibility filter
 
 On this hardening candidate, question.browse and question.facets accept
 an optional boolean eligible. For example, `{"eligible":false,"limit":25}`

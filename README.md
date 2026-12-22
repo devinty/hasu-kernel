@@ -12,6 +12,16 @@ MIT licensed. Marking, blueprint rounding, import and scheduling adapt algorithm
 
 To install the build, run cmake --install build --prefix /your/prefix. The package exports Hasu::Kernel through find_package(HasuKernel 0.1 CONFIG REQUIRED). The tests/consumer project builds as C only and can use either a static or shared install. Use distinct prefixes for the two variants. Set CMAKE_PREFIX_PATH to the chosen install prefix.
 
+## Independent C consumer
+
+Use `#include <hasu_kernel.h>`, check ABI 1, open a workspace, call
+operations with UTF-8 JSON and free both outputs with hasu_free. Serialize
+calls on each handle and join workers before close. The [standalone C
+consumer](tests/consumer/main.c) covers import, paging, selection, submission,
+review, export and cleanup using only the installed header and library.
+See [API](API.md) for data guarantees and [verification](VERIFICATION.md)
+for the tested configurations. No presentation framework is required.
+
 ## Release validation
 
 Use CMake 3.24 or newer and a C++20 toolchain. CI uses Debian trixie

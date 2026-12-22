@@ -7,6 +7,19 @@ candidate on refinement/engine-integrity. No Desktop or Motion pin change
 is part of this work. Do not infer capabilities from the unchanged ABI or
 alpha release string.
 
+## Hardening candidate after f7ad111
+
+The tested engine commit is `634caee4a510692139b229114ec0b164a6844369`.
+The published branch tip adds documentation. ABI 1 and schema 4 still apply.
+Keep the reviewed Desktop pin until cross-repository acceptance. There is no
+required change to C declarations, releases of buffers or existing calls.
+Adopt the optional eligible filter only on a verified build. Older versions
+ignore it. Compare unresolved records in import preview, preserve large
+external IDs as strings and handle cancellation during parsing. Consume
+status codes rather than matching error text. Review [source and grading
+rules](API.md#source-and-assessment-integrity) and [verification](VERIFICATION.md)
+before rollout.
+
 ## P0 integration gates
 
 | Step | Desktop action | Acceptance case |
@@ -44,7 +57,7 @@ job results. Never write the workspace from a frontend.
   the entire batch are defined. Also pending are dynamic sets, folders,
   explanation snapshots and structured field-by-field validation diagnostics.
 - Benchmark long histories before materializing aggregates. Current analytics
-  scans completed attempts. Adaptive and grouped selection retain matching
+  scans completed attempts. Adaptive selection retains matching
   candidates. Unicode search scans candidates. Import parsing and full output
   buffers remain proportional to input or output size. See [measurements](BENCHMARKS.md).
 - Exercise crash recovery under real filesystem failures, backup restore on

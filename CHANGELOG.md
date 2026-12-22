@@ -2,6 +2,21 @@
 
 ## Unreleased · ABI 1 · schema 4
 
+### Integrity hardening after f7ad111
+
+- Reject oversized JSON integer tokens before they can round source IDs.
+  Preserve unresolved explicit keys without guessing a replacement. See
+  [compatibility details](API.md#source-and-assessment-integrity) before import.
+- Poll during import parsing and redact JSON parser diagnostics. Callers
+  continue to own callback context until the synchronous call returns.
+- Verify foreign-key enforcement, core identity constraints, completion
+  sequence uniqueness and stored data before legacy migration. Incomplete
+  or corrupt workspaces may fail earlier. No migration of existing schema 4.
+- Add optional eligible to guarded browsing and facets. Stream nonadaptive
+  grouped selection and transfer a single export buffer to the caller.
+- Extend external consumer, migration, allocation, grading, lifecycle and
+  bounded mutation tests. No new symbols, runtime dependencies or schema.
+
 ### Refinement candidate after d88ea14
 
 - Add read-only inspection, verified SQLite snapshot backup and validation
@@ -69,7 +84,7 @@ answers and stricter validation against the pinned commit. Existing clients
 using valid requests need no source changes. Keep the stable tag pending
 cross-repository validation and release version selection.
 
-Full-bank JSON responses and grouped selection can still consume substantial
+Full-bank JSON responses and adaptive selection can still consume substantial
 memory. Schema checks do not establish the semantic validity of every
 stored record. The kernel does not repair corrupt files or provide a full
 workspace interchange format. Dependency versions are exact, while the
