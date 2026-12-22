@@ -203,7 +203,7 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
@@ -259,3 +259,38 @@ invalidAnswer, invalidNumber, duplicateId (literal id), duplicateProjection
 projection allocations are additional. Alias warnings cover common spellings
 only. Detection is advisory and cannot prove equivalence or recover all
 malformed records. Legacy preview and atomic import remain unchanged.
+
+### Atomic edits
+
+Send the same explicit selection to `question.bulkPreview` then
+`question.bulkApply`. Example request against the detail above
+
+```json
+{"action":"patch","fields":{"section":"B"},"rows":[{"row":1,"revision":1}]}
+```
+
+Preview and apply responses respectively
+
+```json
+{"selected":1,"affected":1,"items":[{"row":1,"revision":1,"before":{"section":null},"noop":false,"eligible":true}],"conflicts":0,"fields":{"section":"B"}}
+```
+```json
+{"selected":1,"affected":1,"undo":{"action":"previous","rows":[{"row":1,"revision":2}]}}
+```
+
+Pass the undo object directly to `question.bulkUndo`, for example
+`{"action":"previous","rows":[{"row":1,"revision":2}]}` returns
+`{"selected":1,"affected":1}`. This explicitly restores the previous
+archived payload as a new revision. Descriptors are caller-owned, scoped
+by the caller to the original workspace, and are not authenticated batch
+records. Delete and restore use actions delete and restore without fields,
+and undo each other. Preview before values are literal source fields.
+Classification changes require nonempty exam, section or topic strings
+that take effect under alias precedence. Replace existing tags with a
+string array. Scoring eligibility stays unchanged. No-op rows retain
+their revision and are omitted from undo. Empty changes omit undo.
+Use 1–2000 distinct rows and at most 4096 serialized field bytes.
+Preview item budget is 8 MiB. Invalid shapes return INVALID. Missing,
+stale or incompatible rows yield preview conflict codes and abort writes
+with CONFLICT. Progress runs before work and after each row. Cancellation
+through the final row rolls back the entire transaction.

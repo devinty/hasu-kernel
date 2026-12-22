@@ -383,6 +383,46 @@ void diagnostics() {
     CHECK(call(db.get(),"workspace.summary","{}").at("questionCount") == 0);
 }
 
+void bulk_edits() {
+    auto db = open(":memory:");
+    Json bank = Json::array(), rows = Json::array();
+    for (int i=1;i<=1000;++i) {
+        bank.push_back({{"prompt","P"},{"id",i},{"extra",true},{"section","A"}});
+        rows.push_back({{"row",i},{"revision",1}});
+    }
+    call(db.get(),"question.import",bank.dump());
+    Json edit = {{"action","patch"},{"fields",{{"section","B"}}},{"rows",rows}};
+    auto unchanged = [&] {
+        auto listed = call(db.get(),"question.list","{}");
+        CHECK(listed.size() == bank.size());
+        for (size_t i=0;i<bank.size();++i) CHECK(listed.at(i).at("question") == bank.at(i));
+    };
+    for (int stale : {0,499,999}) {
+        auto bad = edit;
+        bad["rows"][stale]["revision"] = 2;
+        CHECK(call(db.get(),"question.bulkPreview",bad.dump()).at("conflicts") == 1);
+        call(db.get(),"question.bulkApply",bad.dump(),HASU_CONFLICT);
+        unchanged();
+    }
+    CHECK(call(db.get(),"question.bulkPreview",edit.dump()).at("affected") == 1000);
+    unchanged();
+    call(db.get(),"question.bulkApply",edit.dump(),HASU_CANCELLED,
+        [](void *,uint64_t n,uint64_t total)->int32_t { return n == total && total; });
+    unchanged();
+    auto undo = call(db.get(),"question.bulkApply",edit.dump()).at("undo");
+    auto stale = undo;
+    stale["rows"][999]["revision"] = 1;
+    call(db.get(),"question.bulkUndo",stale.dump(),HASU_CONFLICT);
+    CHECK(call(db.get(),"question.detail",R"({"row":1})").at("question").at("section") == "B");
+    call(db.get(),"question.bulkUndo",undo.dump());
+    unchanged();
+    call(db.get(),"question.bulkUndo",undo.dump(),HASU_CONFLICT);
+    CHECK(call(db.get(),"question.revisions",R"({"row":1})").size() == 3);
+    auto hide = call(db.get(),"question.bulkApply",R"({"action":"delete","rows":[{"row":1,"revision":3}]})");
+    call(db.get(),"question.bulkUndo",hide.at("undo").dump());
+    unchanged();
+}
+
 void discovery() {
     auto db = open(":memory:");
     auto caps = call(db.get(), "kernel.capabilities", "{}");
@@ -396,6 +436,7 @@ void discovery() {
 
 int main() try {
     discovery();
+    bulk_edits();
     diagnostics();
     summaries();
     allocation_parity();

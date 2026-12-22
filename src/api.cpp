@@ -1388,6 +1388,99 @@ Json revisions(sqlite3 *db, const Json &request, std::string_view op, const Prog
     return {{"row", id}, {"revision", revision + 1}};
 }
 
+// Bulk descriptors are explicit optimistic edits, not persistent batch IDs.
+// The caller's transaction encloses every archive and update.
+Json bulk(sqlite3 *db, const Json &request, bool preview, bool undo, const Progress &progress) {
+    const auto &rows = request.at("rows");
+    require(rows.is_array() && !rows.empty() && rows.size() <= 2000, "invalid bulk selection");
+    auto action = request.at("action").get<std::string>();
+    bool edit = action == (undo ? "previous" : "patch");
+    require(edit || action == "delete" || action == "restore", "invalid bulk action");
+    require(request.contains("fields") == (edit && !undo), "unexpected or missing fields");
+    if (edit && !undo) {
+        const auto &fields = request.at("fields");
+        require(fields.is_object() && !fields.empty(), "expected fields");
+        for (const auto &[name,value] : fields.items()) {
+            require(name == "exam" || name == "section" || name == "topic" || name == "tags",
+                    "unsupported bulk field");
+            if (name == "tags")
+                require(value.is_array() && std::all_of(value.begin(),value.end(),
+                        [](const Json &tag){ return tag.is_string(); }), "expected tag strings");
+            else require(value.is_string(), "expected classification string");
+        }
+        require(fields.dump().size() <= 4096, "bulk fields too large");
+    }
+    std::set<int64_t> seen;
+    Json items = Json::array(), changed = Json::array();
+    Statement read(db,"SELECT revision,deleted,payload,projection FROM question WHERE id=?");
+    size_t conflicts = 0, done = 0, bytes = 0;
+    progress.report(0, rows.size());
+    for (const auto &target : rows) {
+        auto id = nonnegative_integer(target.at("row"));
+        auto revision = nonnegative_integer(target.at("revision"));
+        require(seen.insert(id).second, "duplicate bulk row");
+        read.bind(1,id);
+        Json detail = {{"row",id},{"revision",revision}};
+        const char *reason = nullptr;
+        if (!read.row()) reason = "missing";
+        else if (read.integer(0) != revision || revision == INT64_MAX) reason = "revision";
+        else if (bool(read.integer(1)) != (action == "restore")) reason = "visibility";
+        bool noop = false;
+        Json change = detail;
+        if (!reason && edit) {
+            auto original = read.json(2);
+            if (undo) {
+                Statement archive(db,"SELECT payload FROM archive WHERE question=? AND revision=?");
+                archive.bind(1,id);
+                archive.bind(2,revision-1);
+                if (!archive.row()) throw Failure(HASU_CONFLICT,"missing previous revision");
+                change["question"] = archive.json(0);
+            } else {
+                auto replacement = original;
+                for (const auto &[name,value] : request.at("fields").items()) {
+                    if (name == "tags" && !original.contains(name)) reason = "missingTags";
+                    if (preview) detail["before"][name] = original.contains(name) ? original.at(name) : Json(nullptr);
+                    replacement[name] = value;
+                }
+                auto projected = project_question(replacement);
+                for (const auto &[name,value] : request.at("fields").items())
+                    if (name != "tags" && (value == "" || projected.at(name) != value)) reason = "classification";
+                noop = replacement.dump() == original.dump();
+                change["question"] = std::move(replacement);
+            }
+        }
+        if (reason) {
+            if (!preview) throw Failure(HASU_CONFLICT,"bulk conflict, preview again");
+            detail["conflict"] = reason;
+            ++conflicts;
+        } else if (!noop) {
+            if (!preview)
+                revisions(db,change,edit ? "question.revise" :
+                          action == "delete" ? "question.delete" : "question.restore",{});
+            changed.push_back({{"row",id},{"revision",revision+1}});
+        }
+        if (preview) {
+            detail["noop"] = !reason && noop;
+            if (!reason) detail["eligible"] = eligible(read.json(3));
+            bytes += detail.dump().size();
+            require(bytes <= 8388608,"preview too large");
+            items.push_back(std::move(detail));
+        }
+        read.reset();
+        progress.report(++done,rows.size());
+    }
+    Json result = {{"selected",rows.size()},{"affected",changed.size()}};
+    if (preview) {
+        result["items"] = std::move(items);
+        result["conflicts"] = conflicts;
+        if (edit) result["fields"] = request.at("fields");
+    } else if (!undo && !changed.empty()) {
+        result["undo"] = {{"action",edit ? "previous" : action == "delete" ? "restore" : "delete"},
+                          {"rows",std::move(changed)}};
+    }
+    return result;
+}
+
 void check_active(sqlite3 *db, int64_t row) {
     Statement read(db, "SELECT deleted FROM question WHERE id=?");
     read.bind(1, row);
@@ -1504,13 +1597,16 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1}}},
+                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
+                              {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1}}},
                 {"formats", {"json","jsonl","csv"}},
                 {"types", {"choice","truefalse","fill","numerical","descriptive"}},
                 {"selection", {"greedy","adaptive","seeded"}},
                 {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
                 {"optional", {{"streamingImport",false}}}};
     }
+    if (op == "question.bulkPreview" || op == "question.bulkApply" || op == "question.bulkUndo")
+        return bulk(db,request,op == "question.bulkPreview",op == "question.bulkUndo",progress);
     if (op == "question.summaries") return browse(workspace, request, progress, false, true);
     if (op == "question.detail") return revisions(db, request, op, progress);
     if (op == "question.browse" || op == "question.facets")
@@ -1732,7 +1828,8 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         const bool importing = op == "question.import" || op == "question.preview";
         if (importing) progress.report(0, 0);
         const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);
-        const bool write = op == "study.create" || op == "study.replace" || op == "study.remove" ||
+        const bool write = op == "question.bulkApply" || op == "question.bulkUndo" ||
+                           op == "study.create" || op == "study.replace" || op == "study.remove" ||
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
                            op == "question.import" || op == "profile.save" || op == "exam.start" ||
