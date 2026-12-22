@@ -1,3 +1,4 @@
+#include <set>
 #include "support.hpp"
 #include <atomic>
 #include <barrier>
@@ -323,7 +324,204 @@ void cancellation() {
     }
 }
 
+void summaries() {
+    auto db = open(":memory:");
+    auto caps = call(db.get(),"kernel.capabilities","{}").at("features");
+    CHECK(caps.at("question.summaries") == 1 && caps.at("question.detail") == 1);
+    CHECK(call(db.get(),"question.summaries","{}").at("items").empty());
+    Json source = {{"prompt",std::string(159,'a')+"🌱"},{"type","fill"},{"answer","secret"},
+                   {"metadata",std::string(8192,'x')}};
+    Json bank = Json::array();
+    for (int i=0;i<100;++i) bank.push_back(source);
+    call(db.get(),"question.import",bank.dump());
+    auto full = call(db.get(),"question.browse","{}").dump().size();
+    auto compact = call(db.get(),"question.summaries","{}").dump();
+    CHECK(compact.size()*10 < full && compact.find("secret") == std::string::npos);
+    std::cout << "100 rows full/summary bytes " << full << "/" << compact.size() << '\n';
+    Json query = {{"eligible",true},{"limit",1}};
+    for (int i=1;i<=100;++i) {
+        auto page = call(db.get(),"question.summaries",query.dump());
+        auto row = page.at("items").at(0);
+        CHECK(row.at("row") == i && row.at("preview") == std::string(159,'a'));
+        CHECK(row.at("truncated") && row.at("promptBytes") == 163);
+        CHECK(page.at("next").is_null() == (i == 100));
+        query["after"] = page.at("next");
+        query["token"] = page.at("token");
+        if (i == 1) {
+            auto changed = query;
+            changed["eligible"] = false;
+            call(db.get(),"question.summaries",changed.dump(),HASU_CONFLICT);
+            changed = query;
+            changed["after"] = 2;
+            call(db.get(),"question.summaries",changed.dump(),HASU_CONFLICT);
+        }
+    }
+    auto first = call(db.get(),"question.summaries",R"({"limit":1})");
+    call(db.get(),"question.delete",R"({"row":1,"revision":1})");
+    call(db.get(),"question.summaries",Json{{"token",first.at("token")},{"after",1}}.dump(),HASU_CONFLICT);
+    auto detail = call(db.get(),"question.detail",R"({"row":1})");
+    CHECK(detail.at("deleted") && detail.at("revision") == 2 && detail.at("question") == source);
+    call(db.get(),"question.detail",R"({"row":101})",HASU_NOT_FOUND);
+}
+
+void diagnostics() {
+    auto db = open(":memory:");
+    auto inspect = [&](const std::string &data) { return call(db.get(),"question.inspectImport",data); };
+    CHECK(inspect(R"({"prompt":"P","prompt":"Q"})").at("errors") == 1);
+    CHECK(inspect("prompt,type,answer\r\nP,fill,x\r\n").at("format") == "csv");
+    CHECK(inspect("{\"prompt\":\"a\"}\n{\"prompt\":\"b\"}").at("format") == "jsonl");
+    auto result = inspect(R"([{"prompt":"private","id":1,"type":"fill","answer":"secret"},
+        {"prompt":"private","id":1,"type":"fill","answer":"secret"},
+        {"prompt":"Q","type":"bogus"},{"prompt":"N","type":"numerical","tolerance":-1}])");
+    CHECK(result.at("errors") == 2 && result.at("eligible") == 2 && result.at("total") == 4);
+    for (auto code : {"duplicateId","duplicateProjection","unsupportedType","invalidTolerance"})
+        CHECK(result.dump().find(code) != std::string::npos);
+    CHECK(result.dump().find("private") == std::string::npos && result.dump().find("secret") == std::string::npos);
+    auto warnings = inspect(R"({"prompt":"Q","options":[{"id":"a","text":"1"},{"id":"a","text":"2"}],
+        "answer":"a","solution":"2","max_marks":"bad"})").dump();
+    for (auto code : {"duplicateOptionId","multipleAnswerFields","ambiguousAnswer","invalidMarking"})
+        CHECK(warnings.find(code) != std::string::npos);
+    Json many = Json::array();
+    for (int i=0;i<200;++i) many.push_back({{"prompt","Q"}});
+    auto capped = inspect(many.dump());
+    CHECK(capped.at("truncated") && capped.at("diagnostics").size() == 100 && capped.at("diagnosticCount") > 100);
+    CHECK(call(db.get(),"workspace.summary","{}").at("questionCount") == 0);
+}
+
+void bulk_edits() {
+    auto db = open(":memory:");
+    Json bank = Json::array(), rows = Json::array();
+    for (int i=1;i<=1000;++i) {
+        bank.push_back({{"prompt","P"},{"id",i},{"extra",true},{"section","A"}});
+        rows.push_back({{"row",i},{"revision",1}});
+    }
+    call(db.get(),"question.import",bank.dump());
+    Json edit = {{"action","patch"},{"fields",{{"section","B"}}},{"rows",rows}};
+    auto unchanged = [&] {
+        auto listed = call(db.get(),"question.list","{}");
+        CHECK(listed.size() == bank.size());
+        for (size_t i=0;i<bank.size();++i) CHECK(listed.at(i).at("question") == bank.at(i));
+    };
+    for (int stale : {0,499,999}) {
+        auto bad = edit;
+        bad["rows"][stale]["revision"] = 2;
+        CHECK(call(db.get(),"question.bulkPreview",bad.dump()).at("conflicts") == 1);
+        call(db.get(),"question.bulkApply",bad.dump(),HASU_CONFLICT);
+        unchanged();
+    }
+    CHECK(call(db.get(),"question.bulkPreview",edit.dump()).at("affected") == 1000);
+    unchanged();
+    call(db.get(),"question.bulkApply",edit.dump(),HASU_CANCELLED,
+        [](void *,uint64_t n,uint64_t total)->int32_t { return n == total && total; });
+    unchanged();
+    auto undo = call(db.get(),"question.bulkApply",edit.dump()).at("undo");
+    auto stale = undo;
+    stale["rows"][999]["revision"] = 1;
+    call(db.get(),"question.bulkUndo",stale.dump(),HASU_CONFLICT);
+    CHECK(call(db.get(),"question.detail",R"({"row":1})").at("question").at("section") == "B");
+    call(db.get(),"question.bulkUndo",undo.dump());
+    unchanged();
+    call(db.get(),"question.bulkUndo",undo.dump(),HASU_CONFLICT);
+    CHECK(call(db.get(),"question.revisions",R"({"row":1})").size() == 3);
+    auto hide = call(db.get(),"question.bulkApply",R"({"action":"delete","rows":[{"row":1,"revision":3}]})");
+    call(db.get(),"question.bulkUndo",hide.at("undo").dump());
+    unchanged();
+}
+
+void maximum_matching() {
+    auto db = open(":memory:");
+    Json bank = Json::array();
+    for (int i=0;i<4;++i)
+        bank.push_back({{"prompt",std::to_string(i)},{"type","fill"},{"answer","hidden"},
+                        {"section",i<2?"A":"B"},{"topic",i%2?"Y":"X"}});
+    call(db.get(),"question.import",bank.dump());
+    call(db.get(),"exam.maximumPreview",R"({"settings":{},"excludeSeen":true})",HASU_INVALID);
+    for (int a=1;a<=4;++a) for (int b=0;b<=3;++b) for (int c=0;c<=3;++c) {
+        Json groups = {{{"quota",a}},{{"quota",b},{"section","A"}},{{"quota",c},{"topic","X"}}};
+        Json settings = {{"count",a+b+c},{"mode","manual"},{"groups",groups}};
+        if (a==2 && b==2 && !c) CHECK(!call(db.get(),"exam.preview",settings.dump()).at("available"));
+        Json input = {{"settings",settings}};
+        int best = 0;
+        // Two bits per row encode unused, unrestricted, A or X.
+        for (int mask=0;mask<256;++mask) {
+            int n[4] = {};
+            bool valid = true;
+            for (int i=0;i<4;++i) {
+                int g = (mask >> (2*i)) & 3;
+                if ((g==2 && i>=2) || (g==3 && i%2)) valid = false;
+                ++n[g];
+            }
+            if (valid && n[1]<=a && n[2]<=b && n[3]<=c) best = std::max(best,4-n[0]);
+        }
+        auto report = call(db.get(),"exam.maximumPreview",input.dump());
+        CHECK(report.at("maximum") == best && report.at("shortfall") == a+b+c-best);
+        if (best < a+b+c) {
+            call(db.get(),"exam.maximum",input.dump(),HASU_CONFLICT);
+            continue;
+        }
+        for (int pass=0;pass<2;++pass) {
+            if (pass) input["seed"] = 123;
+            auto questions = call(db.get(),"exam.maximum",input.dump()).at("questions");
+            CHECK(questions == call(db.get(),"exam.maximum",input.dump()).at("questions"));
+            CHECK(questions.dump().find("hidden") == std::string::npos);
+            std::set<std::string> used;
+            for (int i=0;i<best;++i) {
+                CHECK(used.insert(questions.at(i).at("prompt").get<std::string>()).second);
+                if (i>=a && i<a+b) CHECK(questions.at(i).at("section")=="A");
+                if (i>=a+b) CHECK(questions.at(i).at("topic")=="X");
+            }
+        }
+    }
+}
+
+void hierarchy_evidence() {
+    auto db = open(":memory:");
+    auto report = [&] { return call(db.get(),"learning.hierarchy",R"({"now":0})"); };
+    CHECK(report().at("total").at("accuracy").is_null());
+    call(db.get(),"question.import",R"([{"prompt":"1","type":"fill","answer":"x","section":"A","topic":"T"},
+        {"prompt":"2","type":"fill","answer":"x","section":"B","topic":"T"}])");
+    auto answer = [&](const char *section,const char *value) {
+        auto exam = call(db.get(),"exam.start",Json{{"section",section}}.dump());
+        Json responses = Json::array({Json{{"selection",Json::array({value})}}});
+        call(db.get(),"exam.complete",Json{{"session",exam.at("session")},{"responses",responses}}.dump());
+    };
+    for (int i=0;i<10;++i) answer("A","x");
+    answer("B","wrong");
+    auto result = report();
+    auto total = result.at("total");
+    CHECK(total.at("sessions")==11 && total.at("presentations")==11);
+    CHECK(total.at("accuracy")==10.0/11 && total.at("latestAccuracy")==0.5);
+    CHECK(total.at("firstAccuracy")==0.5 && total.at("repeatGrades")==9);
+    CHECK(result.at("groups").size()==2);
+    answer("A","wrong");
+    answer("B","x");
+    call(db.get(),"question.patch",R"({"row":1,"revision":1,"fields":{"topic":"U"}})");
+    result = report();
+    CHECK(result.at("total").at("improved")==1 && result.at("total").at("declined")==1);
+    CHECK(result.at("groups").size()==3);
+    auto old = result.at("groups").at(0).at("evidence");
+    CHECK(old.at("graded")==11 && old.at("current").at("active")==0);
+    CHECK(call(db.get(),"learning.hierarchy",R"({"now":0,"until":1})").at("total").at("graded")==0);
+}
+
+void discovery() {
+    auto db = open(":memory:");
+    auto caps = call(db.get(), "kernel.capabilities", "{}");
+    CHECK(caps.at("abi") == hasu_abi_version() && caps.at("release") == hasu_version());
+    CHECK(caps.at("schema") == 4 && caps.at("features").at("question.browse") == 1);
+    CHECK(call(db.get(), "question.browse", "{}").at("items").empty());
+    call(db.get(), "question.browse", R"({"limit":1001})", HASU_INVALID);
+    call(db.get(), "exam.draw", R"({"settings":{},"seed":0})", HASU_CONFLICT);
+    call(db.get(), "kernel.capabilities", "[]", HASU_INVALID);
+}
+
 int main() try {
+    discovery();
+    hierarchy_evidence();
+    maximum_matching();
+    bulk_edits();
+    diagnostics();
+    summaries();
     allocation_parity();
     queries();
     grading_matrix();

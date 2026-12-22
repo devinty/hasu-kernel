@@ -47,16 +47,23 @@ struct Progress {
 };
 
 Json parse_json(std::string_view input, bool strict = true, int limit = 256, const Progress &progress = {});
-Json parse_import(std::string_view input, const Progress &progress);
+Json parse_import(std::string_view input, const Progress &progress, std::string *format = nullptr);
 Json project_context(const Json &source);
 std::string source_prompt(const Json &source);
-Json project_question(const Json &source);
+struct SourceWarnings {
+    bool duplicateOptionId = false, ambiguousAnswer = false, invalidMarking = false;
+    bool badTolerance = false;
+    size_t aliases = 0;
+};
+Json project_question(const Json &source, SourceWarnings *warnings = nullptr);
 std::string kind(const Json &question);
 Json choices(const Json &question);
 Json key(const Json &question);
 bool eligible(const Json &question);
 Json validate_response(const Json &item, const Json &response);
 Json score(const Json &questions, const Json &responses, const Json &marking);
+std::vector<std::vector<int64_t>> match_groups(const Json &counts,
+        const std::vector<std::vector<int64_t>> &pools, const Progress &progress);
 Json quotas(const Json &request);
 Json schedule(const Json &request);
 }

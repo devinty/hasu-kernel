@@ -196,3 +196,156 @@ include hidden members. Concurrent set saves use last writer wins.
   Reading or completing an exam never advances a schedule.
 
 See [engine refinements](REFINEMENT.md) for separate integration guidance and opt-in operations.
+
+## Feature negotiation
+
+Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
+invalid. This constant read has no progress callbacks. Example response
+
+```json
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1,"exam.maximum":1,"exam.maximumPreview":1,"learning.hierarchy":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+```
+
+Features map operation names to supported contract versions for negotiation.
+Version 1 denotes the initial documented behavior. This is a selective
+registry, not a complete dispatch table. Groups are namespaces. Selection
+names describe existing ordered greedy, adaptive and seeded draw behavior.
+Limits are inclusive maxima. Older builds can reject discovery with NOT_FOUND.
+
+### Compact bank reads
+
+`question.summaries` accepts the question.browse filters and limits, in
+ascending row order only. Pass next as after together with the opaque
+token on the same handle, keeping all filters unchanged. Stop at null.
+A stale generation or changed continuation conflicts. Tokens include
+filter values and must be kept private. They prevent accidental reuse,
+not deliberate modification. Preview is a prefix of at most 160 UTF-8
+bytes ending on a code point boundary. Graphemes may span that boundary.
+Classification strings remain full length. Example for `{"limit":1}`
+
+```json
+{"items":[{"row":1,"revision":1,"preview":"Q","promptBytes":1,"truncated":false,"type":"fill","exam":"","section":"","topic":"","optionCount":0,"eligible":true,"deleted":false}],"next":null,"token":"1/1/1/summaries/{}/null"}
+```
+
+`question.detail` takes `{"row":1}` and includes hidden rows. Missing
+identities return NOT_FOUND. Both reads support cancellation through the
+normal synchronous callback. Example detail
+
+```json
+{"row":1,"revision":1,"question":{"prompt":"Q","type":"fill","answer":"a"},"context":{},"deleted":false}
+```
+
+### Inspect a raw import
+
+`question.inspectImport` takes the import document directly, for example
+`{"exam":"E","section":"S","topic":"T","type":"fill","prompt":"Q","answer":"a"}`.
+
+```json
+{"total":1,"eligible":1,"unresolved":0,"unresolvedIndices":[],"format":"json","diagnostics":[],"diagnosticCount":0,"errors":0,"truncated":false}
+```
+
+This cancellable dry run returns OK even for document errors. Check errors
+before importing. A document failure returns null counts and may leave
+format unknown. Unresolved includes invalid rows, indices sample up to
+100 valid but ineligible rows. Findings are capped at 100, for example
+`{"code":"missingClassification","index":0,"field":"topic","severity":"warning"}`.
+Index is zero-based discovery order or null at document scope.
+Errors include invalidDocument, missingPrompt, inputLimit (64 MiB),
+unsupportedType and invalidTolerance. Warnings include missingClassification,
+duplicateLabel, duplicateOptionId, ambiguousAnswer, invalidMarking, multipleAnswerFields, unparsedTolerance, unresolvedKey,
+invalidAnswer, invalidNumber, duplicateId (literal id), duplicateProjection
+(ordered serialized projection including classification) and comparisonLimit
+(16 MiB comparison key budget including estimated overhead). Parser and
+projection allocations are additional. Alias warnings cover common spellings
+only. Detection is advisory and cannot prove equivalence or recover all
+malformed records. Legacy preview and atomic import remain unchanged.
+
+### Atomic edits
+
+Send the same explicit selection to `question.bulkPreview` then
+`question.bulkApply`. Example request against the detail above
+
+```json
+{"action":"patch","fields":{"section":"B"},"rows":[{"row":1,"revision":1}]}
+```
+
+Preview and apply responses respectively
+
+```json
+{"selected":1,"affected":1,"items":[{"row":1,"revision":1,"before":{"section":null},"noop":false,"eligible":true}],"conflicts":0,"fields":{"section":"B"}}
+```
+```json
+{"selected":1,"affected":1,"undo":{"action":"previous","rows":[{"row":1,"revision":2}]}}
+```
+
+Pass the undo object directly to `question.bulkUndo`, for example
+`{"action":"previous","rows":[{"row":1,"revision":2}]}` returns
+`{"selected":1,"affected":1}`. This explicitly restores the previous
+archived payload as a new revision. Descriptors are caller-owned, scoped
+by the caller to the original workspace, and are not authenticated batch
+records. Delete and restore use actions delete and restore without fields,
+and undo each other. Preview before values are literal source fields.
+Classification changes require nonempty exam, section or topic strings
+that take effect under alias precedence. Replace existing tags with a
+string array. Scoring eligibility stays unchanged. No-op rows retain
+their revision and are omitted from undo. Empty changes omit undo.
+Use 1–2000 distinct rows and at most 4096 serialized field bytes.
+Preview item budget is 8 MiB. Invalid shapes return INVALID. Missing,
+stale or incompatible rows yield preview conflict codes and abort writes
+with CONFLICT. Progress runs before work and after each row. Cancellation
+through the final row rolls back the entire transaction.
+
+### Maximum feasible allocation
+
+`exam.maximumPreview` and `exam.maximum` take the same request.
+For example, on two eligible fill rows with prompts P and Q, in
+sections A and B respectively, send
+
+```json
+{"settings":{"count":2,"mode":"manual","groups":[{"quota":1},{"section":"A","quota":1}]}}
+```
+
+Preview then start responses
+
+```json
+{"requested":2,"maximum":2,"shortfall":0,"available":true,"overlap":1,"groups":[{"requested":1,"filled":1,"pool":2},{"requested":1,"filled":1,"pool":1}]}
+```
+```json
+{"session":1,"questions":[{"prompt":"Q","type":"fill","choices":[],"multiple":false,"scenario":"","exam":"","section":"B","topic":""},{"prompt":"P","type":"fill","choices":[],"multiple":false,"scenario":"","exam":"","section":"A","topic":""}]}
+```
+
+Policy maximum-v1 applies exam.start settings except adaptive ordering.
+Optional top-level seed (0 through INT64_MAX) enables the exam.draw
+permutation and optional excludeSeen. Otherwise candidates follow row
+order. Group filters match section and topic under global settings.
+Pools include zero-quota group matches. Overlap counts rows matching
+multiple groups. Dinic traversal uses group input order and candidate
+order, with output grouped in that order. No cost optimization.
+Limits are 128 groups, 200000 matching rows and 1000000 memberships
+(INVALID). Discovery and matching are cancellable. Preview reserves
+nothing. Start solves again and returns CONFLICT on insufficiency.
+Legacy greedy calls remain unchanged.
+
+### Hierarchical evidence
+
+Call `learning.hierarchy` with `{"now":0}` for topic paths. Empty response
+
+```json
+{"by":"topic","total":{"sessions":0,"presentations":0,"correct":0,"wrong":0,"blank":0,"pending":0,"graded":0,"uniquePresented":0,"uniqueGraded":0,"firstCorrect":0,"latestCorrect":0,"improved":0,"declined":0,"repeatGrades":0,"accuracy":null,"firstAccuracy":null,"latestAccuracy":null,"current":{"active":0,"eligible":0,"due":0,"graded":0}},"groups":[]}
+```
+
+Required now is UTC milliseconds through 253402300799999. Optional from
+(inclusive, default 0) and until (exclusive, default INT64_MAX) select
+completion timestamps. Require from < until. First and latest grades use
+persisted completion order in that window. Only correct and wrong count
+as grades. Improved and declined compare first with latest per row.
+Accuracy divides correct by graded. First and latest divide respective
+correct counts by uniqueGraded. Undefined ratios are null.
+Optional by is exam, section, topic or type. Each group contains path
+(an array through that hierarchy level or a single response type) and
+evidence (same fields as total). Historical paths come from snapshots.
+Current counts use active rows under today's path, including due at or
+before now regardless of eligibility. Current graded counts the intersection
+with rows graded under that path. Sessions and rows can span groups,
+so use total for deduplicated counts. Cancellation polls during session,
+bank and group iteration. Memory grows with distinct path/row pairs.
