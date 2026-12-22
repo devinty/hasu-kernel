@@ -5,6 +5,7 @@
 #include <barrier>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -207,6 +208,153 @@ void boundaries() {
     CHECK(call(db.get(), "attempt.history", "{}").size() == 1);
 }
 
+// Only installed during one hasu_open. Exercise SQLite failures after migration begins.
+static bool interruptMigration;
+static int faultCode;
+int migration_fault(sqlite3 *db, char **, const sqlite3_api_routines *) {
+    if (!interruptMigration)
+        return sqlite3_exec(db, "PRAGMA max_page_count=1", nullptr, nullptr, nullptr);
+    return sqlite3_set_authorizer(db, [](void *context, int action, const char *name,
+                                         const char *, const char *, const char *) {
+        if (action == SQLITE_CREATE_INDEX && name && std::string_view(name) == "question_topic")
+            sqlite3_progress_handler(static_cast<sqlite3 *>(context), 1, [](void *) {
+                faultCode = SQLITE_INTERRUPT;
+                return 1;
+            }, nullptr);
+        return SQLITE_OK;
+    }, db);
+}
+
+void protection(const std::string &path) {
+    namespace fs = std::filesystem;
+    auto utility = open(":memory:");
+    auto directory = path + ".backup";
+    auto request = Json{{"path",path},{"directory",directory}}.dump();
+    auto inspect = [&](hasu_status status = HASU_OK) {
+        return call(utility.get(), "workspace.inspect", request, status);
+    };
+    hasu_workspace *bad = nullptr;
+    inspect(HASU_STORAGE);
+    CHECK(!fs::exists(path));
+    sql(path, "CREATE TABLE foreign_data(value);");
+    inspect(HASU_CONFLICT);
+    CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_CONFLICT && !bad);
+    sql(path, "PRAGMA application_id=123; PRAGMA user_version=2;");
+    inspect(HASU_CONFLICT);
+    sql(path, "PRAGMA application_id=1212240725;");
+    inspect(HASU_STORAGE);
+    sql(path, "PRAGMA user_version=9;");
+    inspect(HASU_CONFLICT);
+    fs::remove(path);
+    for (int version : {1,2,3,4}) {
+        auto db = open(path);
+        call(db.get(), "question.import", R"({"exam":"Exam","questions":[
+          {"uid":"same","id":41,"prompt":"Pick","choices":{"Z":"last","A":"first"},"answer":"Z","opaque":{"x":[true,null]}},
+          {"uid":"same","prompt":"Bool","type":"truefalse","answer":true},
+          {"prompt":"Fill","type":"fill","answer":"a"},{"prompt":"Manual","type":"essay"}]})");
+        call(db.get(), "profile.save", R"({"id":"all","count":4,"marking":{"wrong":0.25}})");
+        const auto exam = call(db.get(), "exam.start", R"({"profile":"all"})");
+        CHECK(exam["questions"][0]["choices"] == Json::array({"last","first"}));
+        call(db.get(), "exam.start", R"({"profile":"all"})");
+        auto result = call(db.get(), "exam.complete", R"({"session":1,"responses":[
+          {"selection":[0]},{"selection":[1]},{},{"selection":["review"]}]})");
+        CHECK(result.at("states") == Json::array({"correct","wrong","blank","pending"}));
+        call(db.get(), "review.record", R"({"row":2,"rating":"Good","now":100})");
+        call(db.get(), "concept.link", R"({"first":1,"second":2})");
+        if (version >= 3)
+            call(db.get(), "question.revise", R"({"row":3,"revision":1,"question":{"prompt":"Changed","type":"fill","answer":"b"}})");
+        if (version == 4) {
+            call(db.get(), "study.save", R"({"id":"saved","rows":[3,2]})");
+            call(db.get(), "question.delete", R"({"row":3,"revision":2})");
+        }
+        auto collect = [&](hasu_workspace *handle) {
+            return Json::array({call(handle, "question.export", "{}"), call(handle, "profile.list", "{}"),
+                call(handle, "exam.review", R"({"session":1})"), call(handle, "attempt.history", "{}"),
+                call(handle, "review.due", R"({"now":86400100})"), call(handle, "concept.list", "{}"),
+                call(handle, "question.revisions", R"({"row":3})"), call(handle, "study.list", "{}"),
+                call(handle, "question.page", R"({"deleted":true})")});
+        };
+        auto before = collect(db.get());
+        db.reset();
+        if (version < 4)
+            sql(path, "DROP INDEX active_questions; DROP INDEX review_due; DROP TABLE study_set;"
+                      "ALTER TABLE question DROP COLUMN deleted; PRAGMA user_version=3;");
+        if (version < 3)
+            sql(path, "DROP TABLE archive; CREATE TABLE old(id INTEGER PRIMARY KEY,payload TEXT NOT NULL,"
+                      "projection TEXT NOT NULL,context TEXT NOT NULL);"
+                      "INSERT INTO old SELECT id,payload,projection,context FROM question; DROP TABLE question;"
+                      "ALTER TABLE old RENAME TO question; PRAGMA user_version=2; VACUUM;");
+        if (version == 1)
+            sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
+                      "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1; VACUUM;");
+        if (version == 2) {
+            sql(path, "UPDATE question SET payload='broken' WHERE id=4");
+            CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+            CHECK(inspect().at("schema") == 2);
+            sql(path, R"(UPDATE question SET payload='{"prompt":"Manual","type":"essay"}' WHERE id=4)");
+            for (bool interrupt : {false,true}) {
+                interruptMigration = interrupt;
+                faultCode = 0;
+                auto hook = reinterpret_cast<void (*)()>(migration_fault);
+                CHECK(sqlite3_auto_extension(hook) == SQLITE_OK);
+                char *error = nullptr;
+                auto status = hasu_open(path.c_str(), &bad, &error);
+                std::unique_ptr<char, decltype(&hasu_free)> detail(error, &hasu_free);
+                sqlite3_cancel_auto_extension(hook);
+                CHECK(status == HASU_STORAGE && !bad);
+                CHECK(inspect().at("schema") == 2);
+                integrity(path);
+                if (interrupt) CHECK(faultCode == SQLITE_INTERRUPT);
+                else CHECK(error && std::string_view(error).find("full") != std::string_view::npos);
+            }
+        }
+        auto info = inspect();
+        CHECK(info.at("schema") == version && info.at("requiresMigration") == (version < 4));
+        auto perms = fs::status(path).permissions();
+        fs::permissions(path, fs::perms::owner_read);
+        CHECK(inspect() == info);
+        // Privileged test runners can still write despite the permission mask.
+        if (!std::fstream(path, std::ios::in | std::ios::out))
+            CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+        fs::permissions(path, perms);
+        CHECK(inspect() == info);
+        call(utility.get(), "workspace.backup", request, HASU_CANCELLED, cancel_last);
+        CHECK(!fs::exists(directory));
+        CHECK(call(utility.get(), "workspace.backup", request) == info);
+        call(utility.get(), "workspace.backup", request, HASU_CONFLICT);
+        CHECK(inspect() == info);
+        auto backup = directory + "/workspace.sqlite";
+        integrity(backup);
+        auto restore = open(backup);
+        CHECK(collect(restore.get()) == before);
+        restore.reset();
+        fs::remove_all(directory);
+        std::barrier gate(2);
+        std::atomic<int> opened = 0;
+        auto concurrent = [&] {
+            gate.arrive_and_wait();
+            try {
+                auto handle = open(path);
+                if (collect(handle.get()) == before) ++opened;
+            } catch (...) {}
+        };
+        std::jthread a(concurrent), b(concurrent);
+        a.join();
+        b.join();
+        CHECK(opened == 2 && inspect().at("schema") == 4);
+        db = open(path);
+        CHECK(collect(db.get()) == before);
+        auto completed = call(db.get(), "exam.complete", R"({"session":2,"responses":[
+          {"selection":[0]},{"selection":[1]},{"selection":["a"]},{}]})");
+        CHECK(completed.at("correct") == 2);
+        if (version == 4)
+            CHECK(call(db.get(), "study.get", R"({"id":"saved"})").at("rows") == Json::array({3,2}));
+        db.reset();
+        integrity(path);
+        fs::remove(path);
+    }
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -317,6 +465,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    protection(path);
     workflows(path);
     boundaries();
     import_parity();

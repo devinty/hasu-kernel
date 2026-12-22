@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <filesystem>
 #include <set>
 #include <string_view>
 
@@ -89,15 +90,111 @@ struct Progress {
     }
 };
 
-void check_schema(sqlite3 *db) {
-    // Resolve required columns before accepting a workspace or committing an upgrade.
-    Statement questions(db, "SELECT id,payload,projection,context,revision,deleted,exam,section,topic,type,prompt FROM question LIMIT 0");
-    Statement archive(db, "SELECT question,revision,payload FROM archive LIMIT 0");
-    Statement sets(db, "SELECT id,rows FROM study_set LIMIT 0");
+void check_layout(sqlite3 *db, int64_t schema) {
+    Statement questions(db, "SELECT id,payload,projection,context FROM question LIMIT 0");
     Statement profiles(db, "SELECT id,payload FROM profile LIMIT 0");
-    Statement sessions(db, "SELECT id,snapshot,result,responses,completion_order FROM session LIMIT 0");
+    Statement sessions(db, "SELECT id,snapshot,result,responses FROM session LIMIT 0");
     Statement reviews(db, "SELECT question,payload FROM review LIMIT 0");
     Statement concepts(db, "SELECT first,second FROM concept LIMIT 0");
+    if (schema >= 2) {
+        Statement order(db, "SELECT completion_order FROM session LIMIT 0");
+    }
+    if (schema >= 3) {
+        Statement index(db, "SELECT revision,exam,section,topic,type,prompt FROM question LIMIT 0");
+        Statement archive(db, "SELECT question,revision,payload FROM archive LIMIT 0");
+    }
+    if (schema >= 4) {
+        Statement visibility(db, "SELECT deleted FROM question LIMIT 0");
+        Statement sets(db, "SELECT id,rows FROM study_set LIMIT 0");
+    }
+}
+
+void check_data(sqlite3 *db, int64_t schema) {
+    Statement fk(db, "PRAGMA foreign_key_check");
+    if (fk.row()) throw Failure(HASU_STORAGE, "broken workspace references");
+    auto verify = [&](const char *sql) {
+        Statement invalid(db, sql);
+        if (invalid.row()) throw Failure(HASU_STORAGE, "invalid workspace JSON");
+    };
+    verify("SELECT 1 FROM question WHERE NOT json_valid(payload) OR NOT json_valid(projection) "
+           "OR NOT json_valid(context) LIMIT 1");
+    verify("SELECT 1 FROM profile WHERE NOT json_valid(payload) LIMIT 1");
+    verify("SELECT 1 FROM review WHERE NOT json_valid(payload) LIMIT 1");
+    verify("SELECT 1 FROM session WHERE NOT json_valid(snapshot) OR (result IS NULL)!=(responses IS NULL) "
+           "OR (result IS NOT NULL AND (NOT json_valid(result) OR NOT json_valid(responses))) LIMIT 1");
+    if (schema >= 3) verify("SELECT 1 FROM archive WHERE NOT json_valid(payload) LIMIT 1");
+    if (schema >= 4) verify("SELECT 1 FROM study_set WHERE NOT json_valid(rows) LIMIT 1");
+}
+
+int64_t inspect_schema(sqlite3 *db) {
+    Statement id(db, "PRAGMA application_id"), version(db, "PRAGMA user_version");
+    id.row();
+    version.row();
+    auto schema = version.integer(0);
+    if (id.integer(0) != 1212240725 || schema < 1 || schema > 4)
+        throw Failure(HASU_CONFLICT, "unknown workspace format or schema version");
+    check_layout(db, schema);
+    return schema;
+}
+
+void connect(hasu_workspace &handle, const char *path, int flags) {
+    auto code = sqlite3_open_v2(path, &handle.db, flags | SQLITE_OPEN_FULLMUTEX, nullptr);
+    if (!handle.db) throw std::bad_alloc();
+    check(handle.db, code);
+    check(handle.db, sqlite3_busy_timeout(handle.db, 5000));
+    exec(handle.db, "PRAGMA foreign_keys=ON");
+}
+
+Json protect(const Json &request, bool backup, const Progress &progress) {
+    auto path = request.at("path").get<std::string>();
+    require(!path.empty() && path.find('\0') == path.npos && path != ":memory:" &&
+            !path.starts_with("file:"), "expected a workspace filesystem path");
+    hasu_workspace source;
+    connect(source, path.c_str(), SQLITE_OPEN_READONLY);
+    Transaction snapshot(source.db, false);
+    auto schema = inspect_schema(source.db);
+    Json result = {{"schema", schema}, {"requiresMigration", schema < 4}};
+    if (!backup) return result;
+
+    namespace fs = std::filesystem;
+    auto directory = request.at("directory").get<std::string>();
+    require(!directory.empty() && directory.find('\0') == directory.npos &&
+            !directory.starts_with("file:"), "expected a new backup directory");
+    fs::path root(std::u8string(directory.begin(), directory.end()));
+    std::error_code ec;
+    progress.report(0, 0);
+    if (!fs::create_directory(root, ec))
+        throw Failure(ec ? HASU_STORAGE : HASU_CONFLICT, "backup requires a new directory");
+    auto temporary = root / "incomplete.sqlite";
+    auto final = root / "workspace.sqlite";
+    try {
+        hasu_workspace target;
+        auto filename = temporary.u8string();
+        connect(target, reinterpret_cast<const char *>(filename.c_str()),
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW);
+        using Copy = std::unique_ptr<sqlite3_backup, decltype(&sqlite3_backup_finish)>;
+        Copy copy(sqlite3_backup_init(target.db, "main", source.db, "main"), sqlite3_backup_finish);
+        if (!copy) throw Failure(HASU_STORAGE, "cannot initialize backup");
+        for (;;) {
+            int status = sqlite3_backup_step(copy.get(), 128);
+            if (status != SQLITE_DONE) check(target.db, status);
+            int total = sqlite3_backup_pagecount(copy.get());
+            progress.report(total - sqlite3_backup_remaining(copy.get()), total);
+            if (status == SQLITE_DONE) break;
+        }
+        check(target.db, sqlite3_backup_finish(copy.release()));
+        if (inspect_schema(target.db) != schema) throw Failure(HASU_STORAGE, "backup schema mismatch");
+        Statement integrity(target.db, "SELECT 1 FROM pragma_quick_check WHERE quick_check!='ok'");
+        if (integrity.row()) throw Failure(HASU_STORAGE, "backup integrity check failed");
+        check_data(target.db, schema);
+    } catch (...) {
+        fs::remove(temporary, ec);
+        fs::remove(root, ec);
+        throw;
+    }
+    fs::rename(temporary, final, ec);
+    if (ec) throw Failure(HASU_STORAGE, "cannot publish backup");
+    return result;
 }
 
 void initialize(sqlite3 *db) {
@@ -109,7 +206,7 @@ void initialize(sqlite3 *db) {
     const auto appId = id.integer(0);
     const auto schema = version.integer(0);
     if (appId == 1212240725 && schema == 4) {
-        check_schema(db);
+        check_layout(db, 4);
         transaction.commit();
         return;
     }
@@ -127,6 +224,10 @@ void initialize(sqlite3 *db) {
                  "PRAGMA application_id=1212240725;");
     } else if (appId != 1212240725 || (schema < 1 || schema > 3)) {
         throw Failure(HASU_CONFLICT, "unknown workspace format or schema version");
+    }
+    if (schema) {
+        check_layout(db, schema);
+        check_data(db, schema);
     }
     if (schema < 2)
         exec(db, "ALTER TABLE session ADD COLUMN completion_order INTEGER;"
@@ -152,7 +253,7 @@ void initialize(sqlite3 *db) {
              "CREATE TABLE study_set(id TEXT PRIMARY KEY NOT NULL, rows TEXT NOT NULL);"
              "CREATE INDEX review_due ON review(json_extract(payload,'$.due'),question);"
              "PRAGMA user_version=4;");
-    check_schema(db);
+    check_layout(db, 4);
     transaction.commit();
 }
 
@@ -833,6 +934,8 @@ Json attempts(sqlite3 *db, const Json &request, const Progress &progress) {
 }
 
 Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progress &progress) {
+    if (op == "workspace.inspect" || op == "workspace.backup")
+        return protect(request, op == "workspace.backup", progress);
     if (op == "study.save" || op == "study.get" || op == "study.list" || op == "study.delete")
         return study(db, op, request, progress);
     if (op == "exam.practice") return practice(db, request, progress);
@@ -1009,12 +1112,9 @@ hasu_status hasu_open(const char *path, hasu_workspace **workspace, char **error
     return boundary(error, [&] {
         require(path && *path && workspace, "path and workspace output required");
         auto result = std::make_unique<hasu_workspace>();
-        auto code = sqlite3_open_v2(path, &result->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
-        if (!result->db)
-            throw std::bad_alloc();
-        check(result->db, code);
-        check(result->db, sqlite3_busy_timeout(result->db, 5000));
-        exec(result->db, "PRAGMA foreign_keys=ON");
+        connect(*result, path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        if (sqlite3_db_readonly(result->db, "main") != 0)
+            throw Failure(HASU_STORAGE, "workspace is read-only");
         initialize(result->db);
         *workspace = result.release();
     });
