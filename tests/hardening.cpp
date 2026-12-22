@@ -512,6 +512,43 @@ void browse_sets(const std::string &path) {
     std::filesystem::remove(path);
 }
 
+void evidence(const std::string &path) {
+    auto handle = open(path);
+    auto db = handle.get();
+    call(db, "question.import", R"([{"prompt":"A","type":"truefalse","answer":true},
+         {"prompt":"B","type":"fill","answer":"ok"},{"prompt":"C","type":"essay"},{"prompt":"No key"}])");
+    auto empty = call(db, "learning.evidence", "{}");
+    CHECK(empty.at("graded") == 0 && empty["coverage"]["active"] == 4 && empty["coverage"]["presented"] == 0);
+    CHECK(call(db, "review.workload", R"({"now":0})").at("nextDue").is_null());
+    for (int i = 0; i < 3; ++i) call(db, "exam.start", R"({"count":3})");
+    call(db, "exam.complete", R"({"session":2,"responses":[{"selection":[1]},{},{"selection":["draft"]}]})");
+    call(db, "exam.complete", R"({"session":1,"responses":[{"selection":[0]},{"selection":["ok"]},{}]})");
+    call(db, "exam.complete", R"({"session":3,"responses":[{"selection":[0]},{},{}]})");
+    call(db, "review.record", R"({"row":1,"rating":"Again","now":0})");
+    call(db, "review.record", R"({"row":2,"rating":"Good","now":0})");
+    CHECK(call(db, "review.workload", R"({"now":600000})") ==
+          Json::parse(R"({"scheduled":2,"due":1,"nextDue":86400000})"));
+    call(db, "question.delete", R"({"row":2,"revision":1})");
+    handle.reset();
+    // Equal timestamps then a backwards clock. First/latest use submission sequence.
+    sql(path, "UPDATE session SET result=json_set(result,'$.completedAt',CASE id WHEN 3 THEN 50 ELSE 100 END)");
+    handle = open(path);
+    db = handle.get();
+    auto totals = call(db, "learning.evidence", "{}");
+    CHECK(totals == Json::parse(R"({"sessions":3,"correct":3,"wrong":1,"blank":4,"pending":1,
+          "graded":4,"uniqueGraded":2,"firstCorrect":1,"latestCorrect":2,"repeatGrades":2,
+          "coverage":{"active":3,"presented":2,"graded":1}})"));
+    CHECK(call(db, "learning.evidence", R"({"from":50,"until":100})").at("sessions") == 1);
+    CHECK(call(db, "learning.evidence", R"({"from":100})").at("firstCorrect") == 1);
+    CHECK(call(db, "review.workload", R"({"now":600000})") ==
+          Json::parse(R"({"scheduled":1,"due":1,"nextDue":null})"));
+    call(db, "learning.evidence", "{}", HASU_CANCELLED, cancel);
+    call(db, "learning.evidence", R"({"from":100,"until":99})", HASU_INVALID);
+    call(db, "review.workload", R"({"now":0})", HASU_CANCELLED, cancel);
+    handle.reset();
+    std::filesystem::remove(path);
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -622,6 +659,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    evidence(path);
     browse_sets(path);
     resume_exam(path);
     protection(path);

@@ -533,13 +533,15 @@ void check_lengths(const Json &result, const Json &responses, const Json &rows) 
 }
 
 template<class Visit>
-void each_attempt(sqlite3 *db, const Progress &progress, Visit visit) {
+void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool sequence = false) {
     Statement count(db, "SELECT count(*) FROM session WHERE result IS NOT NULL");
     count.row();
     auto total = count.integer(0);
     progress.report(0, total);
     uint64_t done = 0;
-    Statement read(db, "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL "
+    Statement read(db, sequence ?
+                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL ORDER BY completion_order" :
+                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL "
                        "ORDER BY json_extract(result,'$.completedAt'),completion_order");
     while (read.row()) {
         auto snapshot = read.json(3);
@@ -797,6 +799,78 @@ Json analytics(sqlite3 *db, const Progress &progress) {
     return {{"graded", graded}, {"correct", correct}, {"attemptedRows", lastGraded.size()},
             {"twoSuccessStreakRows", mastered}, {"confidence", calibration},
             {"retention", {{"graded", spaced}, {"correct", retained}}}};
+}
+
+Json evidence(sqlite3 *db, const Json &request, const Progress &progress) {
+    auto from = nonnegative_integer(request.value("from", Json(0)));
+    auto until = nonnegative_integer(request.value("until", Json(INT64_MAX)));
+    require(from < until, "invalid time range");
+    struct Row {
+        int64_t graded = 0;
+        bool first = false, latest = false;
+    };
+    std::map<int64_t, Row> seen;
+    int64_t sessions = 0, correct = 0, wrong = 0, blank = 0, pending = 0;
+    each_attempt(db, progress, [&](const Json &attempt, const Json &) {
+        const auto &result = attempt.at("result");
+        auto time = nonnegative_integer(result.at("completedAt"));
+        if (time < from || time >= until) return;
+        ++sessions;
+        const auto &states = result.at("states");
+        for (size_t i = 0; i < states.size(); ++i) {
+            auto &row = seen[nonnegative_integer(attempt.at("rows").at(i))];
+            const auto &state = states.at(i);
+            if (state == "blank") { ++blank; continue; }
+            if (state == "pending") { ++pending; continue; }
+            if (state != "correct" && state != "wrong")
+                throw Failure(HASU_STORAGE, "unknown result state");
+            row.latest = state == "correct";
+            if (row.graded++ == 0) row.first = row.latest;
+            if (row.latest) ++correct;
+            else ++wrong;
+        }
+    }, true);
+    int64_t unique = 0, first = 0, latest = 0;
+    for (const auto &[id, row] : seen) {
+        if (!row.graded) continue;
+        ++unique;
+        first += row.first;
+        latest += row.latest;
+    }
+    // Only read active identifiers. Deleted rows remain in historical counts.
+    Statement read(db, "SELECT id FROM question WHERE deleted=0 ORDER BY id");
+    int64_t active = 0, presented = 0, answered = 0;
+    while (read.row()) {
+        ++active;
+        auto found = seen.find(read.integer(0));
+        if (found != seen.end()) {
+            ++presented;
+            answered += found->second.graded != 0;
+        }
+        if (active % 1024 == 0) progress.report(active, 0);
+    }
+    return {{"sessions", sessions}, {"correct", correct}, {"wrong", wrong}, {"blank", blank},
+            {"pending", pending}, {"graded", correct + wrong}, {"uniqueGraded", unique},
+            {"firstCorrect", first}, {"latestCorrect", latest}, {"repeatGrades", correct + wrong - unique},
+            {"coverage", {{"active", active}, {"presented", presented}, {"graded", answered}}}};
+}
+
+Json workload(sqlite3 *db, const Json &request, const Progress &progress) {
+    auto now = nonnegative_integer(request.at("now"));
+    require(now <= 253402300799999LL, "invalid review timestamp");
+    Statement read(db, "SELECT r.payload FROM review r JOIN question q ON q.id=r.question WHERE q.deleted=0");
+    int64_t count = 0, due = 0, next = INT64_MAX;
+    while (read.row()) {
+        auto state = read.json(0);
+        if (!state.contains("due") || !state.at("due").is_number_integer() || state.at("due") < 0 ||
+            state.at("due") > INT64_MAX)
+            throw Failure(HASU_STORAGE, "invalid review due date");
+        auto time = state.at("due").get<int64_t>();
+        if (time <= now) ++due;
+        else next = std::min(time, next);
+        progress.report(++count, 0);
+    }
+    return {{"scheduled", count}, {"due", due}, {"nextDue", next == INT64_MAX ? Json(nullptr) : Json(next)}};
 }
 
 Json breakdown(sqlite3 *db, const Json &request, const Progress &progress) {
@@ -1211,6 +1285,8 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         return session(db, request, op, progress);
     if (op == "attempt.history")
         return history(db, progress);
+    if (op == "learning.evidence") return evidence(db, request, progress);
+    if (op == "review.workload") return workload(db, request, progress);
     if (op == "learning.breakdown") return breakdown(db, request, progress);
     if (op == "learning.analytics")
         return analytics(db, progress);

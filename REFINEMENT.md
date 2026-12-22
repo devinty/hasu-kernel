@@ -160,3 +160,42 @@ version. Unknown record metadata is kept, arbitrary wrapper metadata is
 not part of portable export. Only fancy.ai-exam-profile schema 1 is supported
 for portable profiles. Binary documents, spreadsheets, XML and arbitrary
 legacy workspaces have no import contract.
+
+## Evidence and workload
+
+`learning.evidence` accepts `{}` or a UTC epoch millisecond range such as
+`{"from":0,"until":86400000}` (inclusive start, exclusive end). Example
+
+```json
+{"sessions":3,"correct":3,"wrong":1,"blank":4,"pending":1,"graded":4,
+ "uniqueGraded":2,"firstCorrect":1,"latestCorrect":2,"repeatGrades":2,
+ "coverage":{"active":3,"presented":2,"graded":1}}
+```
+
+- Sessions counts completed submissions. Each presentation contributes one
+  stored state. Graded = correct + wrong. Overall item accuracy is correct /
+  graded. Repeated answers each count. Blank and pending are excluded.
+  The score's gradable field uses different marking rules.
+- FirstCorrect and latestCorrect each use uniqueGraded as denominator.
+  Each distinct row contributes its first and last correct/wrong state in the
+  window by completion sequence, even if timestamps tie or regress. Legacy
+  schema 1 uses its reconstructed ordering. RepeatGrades = graded − uniqueGraded.
+  History includes deleted rows. Revisions retain row identity.
+- Coverage uses the current active bank, including unkeyed records. Presented
+  and graded count distinct currently active rows with any presentation or
+  any correct/wrong response in the window, respectively. Divide by active.
+  Show no evidence for any zero denominator. Never infer mastery from repeats.
+- Compare adjacent ranges and use learning.breakdown for snapshot labels.
+  Show absolute sample sizes with accuracy. Let learners choose a topic and
+  preview the current label filter before starting. learning.analytics confidence
+  bins only include explicit confidence on correct/wrong responses. Use each
+  bin's graded count as denominator. No thresholds, predictions or readiness
+  claims are implicit. Evidence reports progress per historical session and
+  polls per 1,024 active IDs in the second phase. Cancellation stops the read.
+
+`review.workload` with `{"now":600000}` →
+`{"scheduled":2,"due":1,"nextDue":86400000}`. Counts active rows with stored
+schedules. Due includes equality. NextDue is the earliest strictly future
+due time or null. Reports per schedule and supports cancellation. Use
+review.due for the actual queue. Schedules may belong to questions that no
+longer qualify for practice. Recheck selection after edits.
