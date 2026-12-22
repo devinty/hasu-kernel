@@ -781,6 +781,11 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
         require(!settings.value("archived", false), "profile is archived");
         settings = portable_settings(settings);
     }
+    if (optimal && settings.value("mode","")=="bounded") {
+        auto quotas=bounded_quotas({{"total",settings.value("count",Json(1))},{"groups",settings.at("groups")}},progress);
+        for (size_t i=0;i<quotas.size();++i) settings["groups"][i]["quota"]=quotas.at(i);
+        settings["mode"]="manual";
+    }
     validate_settings(settings);
     int count = settings.value("count", 1);
     auto types = settings.value("types", Json::array());
@@ -797,6 +802,8 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
     auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
     if (optimal) {
         require(!adaptive && groups.size() <= 128, "invalid maximum matching settings");
+        for (const auto &group : groups)
+            require(!group.contains("exam") || group.at("exam").is_string(),"invalid group exam");
         std::vector<std::vector<int64_t>> pools(groups.size());
         size_t edges = 0, overlap = 0, candidates = 0;
         auto collect = [&](int64_t id, Json item) {
@@ -804,7 +811,7 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
             size_t before = edges;
             for (size_t g=0; g<groups.size(); ++g) {
                 const auto &filter = groups.at(g);
-                if (matches(item,filter,"section") && matches(item,filter,"topic")) {
+                if (matches(item,filter,"exam") && matches(item,filter,"section") && matches(item,filter,"topic")) {
                     require(++edges <= 1000000, "matching edge limit");
                     pools[g].push_back(id);
                 }
@@ -1606,12 +1613,14 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "exam.scoring") return scoring(db,request,progress);
     if (op == "workspace.health") return health(db,request,progress);
     if (op == "learning.compare") return compare(db,request,progress);
+    if (op == "blueprint.bounded") return bounded_quotas(request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"blueprint.bounded",1},
                               {"learning.compare",1},
                               {"workspace.health",1},
                               {"exam.scoring",1},
@@ -1704,8 +1713,13 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "exam.open") return open_exams(db, request, progress);
     if (op == "exam.maximum" || op == "exam.maximumPreview") {
         require(!request.contains("excludeSeen") || request.contains("seed"), "excludeSeen requires a seed");
-        return start(db,request.at("settings"),progress,op == "exam.maximumPreview",
-                     request.contains("seed") ? &request : nullptr,true);
+        auto token=generation(workspace)+"#maximum";
+        if (request.contains("token") && request.at("token")!=token)
+            throw Failure(HASU_CONFLICT,"refresh maximum preview");
+        auto result=start(db,request.at("settings"),progress,op == "exam.maximumPreview",
+                          request.contains("seed") ? &request : nullptr,true);
+        if (op=="exam.maximumPreview" && request.value("guarded",false)) result["token"]=token;
+        return result;
     }
     if (op == "exam.draw" || op == "exam.drawPreview")
         return start(db, request.at("settings"), progress, op == "exam.drawPreview", &request);

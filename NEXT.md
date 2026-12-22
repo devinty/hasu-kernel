@@ -48,3 +48,4 @@ Local recommendations and planning with guarded start passed ten advanced tests.
 Verified scoring replay, partial penalties, blank denominators and revision-linked explanations passed eleven advanced ABI tests.
 Health detected five seeded defects without writes. Debug CTest 3/3, 12 advanced tests and cross-binary process harness passed.
 Window comparison and explicit confidence calibration passed timestamp ties, clock regression and unspecified confidence checks.
+Bounded quota conservation and shortages passed 300 generated cases. Cross-exam constraints and guarded maximum preview tested.

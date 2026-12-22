@@ -280,5 +280,29 @@ class Contract(unittest.TestCase):
                 self.assertEqual(report["after"]["confidence"]["Unsure"]["graded"],0)
 
 
+    def test_bounded(self):
+        import random
+        rng=random.Random(704)
+        for trial in range(300):
+            n=rng.randrange(1,10)
+            total=rng.randrange(0,1000)
+            groups=[dict(weight=rng.randrange(1,20),max=rng.randrange(0,total+1)) for _ in range(n)]
+            if sum(g["max"] for g in groups)<total:
+                self.fails(1,"blueprint.bounded",total=total,groups=groups)
+                continue
+            counts=self.call("blueprint.bounded",total=total,groups=groups)
+            self.assertEqual(sum(counts),total)
+            self.assertTrue(all(0<=x<=g["max"] for x,g in zip(counts,groups)))
+        groups=[dict(exam="A",min=1,max=1),dict(exam="B",weight=2),dict(excluded=True)]
+        self.assertEqual(self.call("blueprint.bounded",total=3,groups=groups),[1,2,0])
+        self.call("question.import",questions=[dict(prompt=str(i),type="fill",answer="x",exam=name)
+                                              for i,name in enumerate("BBA")])
+        settings=dict(count=3,mode="bounded",groups=groups)
+        preview=self.call("exam.maximumPreview",settings=settings,guarded=True)
+        self.assertTrue(preview["available"])
+        self.assertEqual(self.call("exam.maximum",settings=settings,token=preview["token"])["questions"][0]["exam"],"A")
+        self.fails(6,"exam.maximum",settings=settings,token=preview["token"])
+
+
 if __name__ == "__main__":
     unittest.main()

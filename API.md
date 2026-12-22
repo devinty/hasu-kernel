@@ -502,3 +502,18 @@ all grades. Null denominators propagate to changes. Each period provides
 explicit confidence counts for Guessing, Unsure and Certain. Missing
 confidence contributes only to general evidence. No significance or
 readiness estimate is inferred.
+
+## Bounded blueprints
+
+blueprint.bounded takes total (0–1000000) and up to 128 groups. Each
+group reserves min (default 0), is capped by max (default total) and
+has weight (0–10000, default 1). excluded true forces zero and forbids
+a positive minimum. Distribute the residual by largest remainder with
+input-order ties. Cap each share and redistribute overflow among groups
+with room. Insufficient positive capacity is INVALID. Maximum operations
+also accept settings mode bounded and per-group exam (in addition to
+section and topic). Bounds allocate target counts before matching.
+They do not let the matcher relax quotas after seeing the bank.
+On exam.maximumPreview request guarded true for a handle generation
+token, then pass token alongside unchanged settings to exam.maximum.
+An intervening write conflicts. The token checks generation, not settings.
