@@ -297,26 +297,32 @@ void initialize(sqlite3 *db) {
     transaction.commit();
 }
 
-template<class Accept>
-Json read_bank(sqlite3 *db, const Progress &progress, bool projected, Accept accept, size_t limit = 0) {
+template<class Visit>
+void scan_bank(sqlite3 *db, const Progress &progress, bool projected, Visit visit) {
     Statement count(db, "SELECT count(*) FROM question WHERE deleted=0");
     count.row();
     auto total = count.integer(0);
     progress.report(0, total);
     Statement read(db, projected ? "SELECT id,projection FROM question WHERE deleted=0 ORDER BY id"
                                  : "SELECT id,payload FROM question WHERE deleted=0 ORDER BY id");
-    Json rows = Json::array();
     uint64_t scanned = 0;
     while (read.row()) {
         auto item = read.json(1);
         if (!item.is_object())
             throw Failure(HASU_STORAGE, "invalid question record");
-        if (accept(item))
-            rows.push_back({{"row", read.integer(0)}, {"question", std::move(item)}});
+        bool stop = visit(read.integer(0), std::move(item));
         progress.report(++scanned, total);
-        if (limit && rows.size() == limit)
-            break;
+        if (stop) break;
     }
+}
+
+template<class Accept>
+Json read_bank(sqlite3 *db, const Progress &progress, bool projected, Accept accept) {
+    Json rows = Json::array();
+    scan_bank(db, progress, projected, [&](int64_t id, Json item) {
+        if (accept(item)) rows.push_back({{"row", id}, {"question", std::move(item)}});
+        return false;
+    });
     return rows;
 }
 
@@ -630,8 +636,8 @@ Json save_session(sqlite3 *db, const Json &selected, const Json &ids, const Json
 
 // Shuffle row identifiers so a small draw doesn't retain every question.
 // Use a specified permutation instead of implementation-defined std::shuffle.
-template<class Accept>
-Json draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Accept accept, size_t limit) {
+template<class Visit>
+void draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Visit visit) {
     auto seed = nonnegative_integer(options.at("seed"));
     std::set<int64_t> seen;
     if (options.value("excludeSeen", false)) {
@@ -650,7 +656,6 @@ Json draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Accep
     }
     std::mt19937_64 random(static_cast<uint64_t>(seed));
     Statement item(db, "SELECT projection FROM question WHERE id=?");
-    Json rows = Json::array();
     const auto total = ids.size();
     while (!ids.empty()) {
         const uint64_t n = ids.size();
@@ -665,12 +670,11 @@ Json draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Accep
         if (!item.row()) throw Failure(HASU_STORAGE, "missing draw candidate");
         auto question = item.json(0);
         if (!question.is_object()) throw Failure(HASU_STORAGE, "invalid draw candidate");
-        if (accept(question)) rows.push_back({{"row",id},{"question",std::move(question)}});
+        bool stop = visit(id, std::move(question));
         item.reset();
         progress.report(total - ids.size(), total);
-        if (limit && rows.size() == limit) break;
+        if (stop) break;
     }
-    return rows;
 }
 
 Json start(sqlite3 *db, const Json &request, const Progress &progress, bool preview,
@@ -700,12 +704,48 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
                matches(item, settings, "topic") && eligible(item);
     };
     const bool adaptive = settings.value("adaptive", false);
-    const auto limit = adaptive || settings.contains("groups") ? 0 : count;
-    auto rows = draw ? draw_rows(db, *draw, progress, accept, limit)
-                     : read_bank(db, progress, true, accept, limit);
-    if (draw)
+    auto groups = settings.value("groups", Json::array({Json::object()}));
+    auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
+    struct Candidate { int64_t id; Json item; };
+    struct Group {
+        int requested, filled;
+        std::vector<Candidate> members;
+    };
+    std::vector<Group> allocation;
+    std::set<size_t> pending;
+    for (size_t i = 0; i < groups.size(); ++i) {
+        auto requested = counts.at(i).get<int>();
+        allocation.push_back({requested, 0, {}});
+        if (requested) pending.insert(i);
+    }
+    // Each group receives the earliest matching rows left by prior groups.
+    // Visiting rows in order and assigning each to the first open matching
+    // group gives that same greedy result without holding the whole pool.
+    auto place = [&](int64_t id, Json item) {
+        for (auto slot = pending.begin(); slot != pending.end(); ++slot) {
+            const auto &filter = groups.at(*slot);
+            if (!matches(item, filter, "section") || !matches(item, filter, "topic")) continue;
+            auto &group = allocation[*slot];
+            if (!preview) group.members.push_back({id, std::move(item)});
+            if (++group.filled == group.requested) pending.erase(slot);
+            break;
+        }
+        return pending.empty();
+    };
+    std::vector<Candidate> ranked;
+    auto consider = [&](int64_t id, Json item) {
+        if (!accept(item)) return false;
+        if (!adaptive) return place(id, std::move(item));
+        ranked.push_back({id, std::move(item)});
+        return false;
+    };
+    if (draw) {
+        draw_rows(db, *draw, progress, consider);
         savedSettings = {{"settings", savedSettings}, {"seed", draw->at("seed")},
                          {"excludeSeen", draw->value("excludeSeen", false)}};
+    } else {
+        scan_bank(db, progress, true, consider);
+    }
     if (adaptive) {
         std::map<int64_t, int> priority;
         each_attempt(db, {}, [&](const Json &attempt, const Json &) {
@@ -715,47 +755,29 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
                     priority[attempt.at("rows").at(i).get<int64_t>()] = states[i] == "wrong" ? 2 : 0;
             }
         });
-        auto rank = [&](const Json &row) {
-            auto found = priority.find(row.at("row").get<int64_t>());
+        auto rank = [&](const Candidate &row) {
+            auto found = priority.find(row.id);
             return found == priority.end() ? 1 : found->second;
         };
-        std::stable_sort(rows.begin(), rows.end(), [&](const Json &a, const Json &b) { return rank(a) > rank(b); });
+        std::stable_sort(ranked.begin(), ranked.end(), [&](const auto &a, const auto &b) { return rank(a) > rank(b); });
+        for (auto &row : ranked)
+            if (place(row.id, std::move(row.item))) break;
     }
-    std::set<int64_t> used;
+    if (preview) {
+        Json summary = Json::array();
+        for (const auto &group : allocation)
+            summary.push_back({{"requested", group.requested}, {"filled", group.filled}});
+        return {{"available", pending.empty()}, {"groups", std::move(summary)}};
+    }
+    if (!pending.empty()) throw Failure(HASU_CONFLICT, "insufficient eligible questions for requested allocation");
     Json selected = Json::array(), ids = Json::array(), view = Json::array();
-    Json allocations = Json::array();
-    auto take = [&](int amount, const Json &filter) {
-        int requested = amount;
-        for (const auto &row : rows) {
-            if (!amount)
-                break;
-            const auto &question = row.at("question");
-            if (!matches(question, filter, "section") || !matches(question, filter, "topic")
-                || !used.insert(row.at("row").get<int64_t>()).second)
-                continue;
-            if (!preview) {
-                selected.push_back(question);
-                ids.push_back(row.at("row"));
-                view.push_back(public_question(question));
-            }
-            --amount;
+    for (auto &group : allocation) {
+        for (auto &row : group.members) {
+            view.push_back(public_question(row.item));
+            ids.push_back(row.id);
+            selected.push_back(std::move(row.item));
         }
-        if (preview)
-            allocations.push_back({{"requested", requested}, {"filled", requested - amount}});
-        else if (amount)
-            throw Failure(HASU_CONFLICT, "insufficient eligible questions for requested allocation");
-    };
-    if (settings.contains("groups")) {
-        const auto &groups = settings.at("groups");
-        auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
-        for (size_t i = 0; i < groups.size(); ++i)
-            take(counts[i].get<int>(), groups[i]);
-    } else {
-        take(count, Json::object());
     }
-    if (preview)
-        return {{"available", used.size() == static_cast<size_t>(count)}, {"groups", allocations}};
-    require(selected.size() == static_cast<size_t>(count), "blueprint did not allocate all questions");
     return save_session(db, selected, ids, settings.value("marking", Json::object()), savedSettings, view);
 }
 

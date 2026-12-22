@@ -7,6 +7,64 @@
 #include <thread>
 #include <sqlite3.h>
 
+void allocation_parity() {
+    auto db = open(":memory:");
+    Json bank = Json::array();
+    for (int i = 0; i < 36; ++i) {
+        Json question = {{"prompt",std::to_string(i)},{"section",std::to_string(i % 3)},
+                         {"topic",std::to_string(i % 4)},{"type","fill"}};
+        if (i % 5) question["answer"] = "yes";
+        bank.push_back(question);
+    }
+    call(db.get(), "question.import", bank.dump());
+    std::mt19937 rng(20261222);
+    int successful = 0, unavailable = 0;
+    for (int trial = 0; trial < 128; ++trial) {
+        Json groups = Json::array(), expected = Json::array(), allocation = Json::array();
+        int total = 0;
+        bool used[36] = {};
+        int length = 1 + rng() % 6;
+        for (int g = 0; g < length; ++g) {
+            int quota = rng() % 6;
+            if (g == 0 && !quota) quota = 1;
+            total += quota;
+            int section = static_cast<int>(rng() % 4) - 1;
+            int topic = static_cast<int>(rng() % 5) - 1;
+            Json group = {{"quota",quota}};
+            if (section >= 0) group["section"] = std::to_string(section);
+            if (topic >= 0) group["topic"] = std::to_string(topic);
+            groups.push_back(group);
+            // Independent group-major oracle. Zero-based i is the original prompt.
+            int filled = 0;
+            for (int i = 0; i < 36 && filled < quota; ++i) {
+                if (used[i] || i % 5 == 0 || (section >= 0 && i % 3 != section) ||
+                    (topic >= 0 && i % 4 != topic)) continue;
+                expected.push_back(std::to_string(i));
+                used[i] = true;
+                ++filled;
+            }
+            allocation.push_back({{"requested",quota},{"filled",filled}});
+        }
+        auto input = Json{{"count",total},{"mode","manual"},{"groups",groups}}.dump();
+        auto preview = call(db.get(), "exam.preview", input);
+        CHECK(preview.at("groups") == allocation);
+        bool enough = expected.size() == static_cast<size_t>(total);
+        CHECK(preview.at("available") == enough);
+        if (!enough) {
+            call(db.get(), "exam.start", input, HASU_CONFLICT);
+            ++unavailable;
+            continue;
+        }
+        auto exam = call(db.get(), "exam.start", input);
+        ++successful;
+        CHECK(exam.at("session") == successful);
+        CHECK(exam.at("questions").size() == expected.size());
+        for (size_t i = 0; i < expected.size(); ++i)
+            CHECK(exam["questions"][i]["prompt"] == expected.at(i));
+    }
+    CHECK(successful > 0 && unavailable > 0);
+}
+
 void projections() {
     auto db = open(":memory:");
     Json bad = Json::parse(R"([
@@ -127,6 +185,7 @@ void cancellation() {
 }
 
 int main() try {
+    allocation_parity();
     projections();
     preservation();
     cancellation();
