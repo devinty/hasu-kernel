@@ -469,6 +469,36 @@ void maximum_matching() {
     }
 }
 
+void hierarchy_evidence() {
+    auto db = open(":memory:");
+    auto report = [&] { return call(db.get(),"learning.hierarchy",R"({"now":0})"); };
+    CHECK(report().at("total").at("accuracy").is_null());
+    call(db.get(),"question.import",R"([{"prompt":"1","type":"fill","answer":"x","section":"A","topic":"T"},
+        {"prompt":"2","type":"fill","answer":"x","section":"B","topic":"T"}])");
+    auto answer = [&](const char *section,const char *value) {
+        auto exam = call(db.get(),"exam.start",Json{{"section",section}}.dump());
+        Json responses = Json::array({Json{{"selection",Json::array({value})}}});
+        call(db.get(),"exam.complete",Json{{"session",exam.at("session")},{"responses",responses}}.dump());
+    };
+    for (int i=0;i<10;++i) answer("A","x");
+    answer("B","wrong");
+    auto result = report();
+    auto total = result.at("total");
+    CHECK(total.at("sessions")==11 && total.at("presentations")==11);
+    CHECK(total.at("accuracy")==10.0/11 && total.at("latestAccuracy")==0.5);
+    CHECK(total.at("firstAccuracy")==0.5 && total.at("repeatGrades")==9);
+    CHECK(result.at("groups").size()==2);
+    answer("A","wrong");
+    answer("B","x");
+    call(db.get(),"question.patch",R"({"row":1,"revision":1,"fields":{"topic":"U"}})");
+    result = report();
+    CHECK(result.at("total").at("improved")==1 && result.at("total").at("declined")==1);
+    CHECK(result.at("groups").size()==3);
+    auto old = result.at("groups").at(0).at("evidence");
+    CHECK(old.at("graded")==11 && old.at("current").at("active")==0);
+    CHECK(call(db.get(),"learning.hierarchy",R"({"now":0,"until":1})").at("total").at("graded")==0);
+}
+
 void discovery() {
     auto db = open(":memory:");
     auto caps = call(db.get(), "kernel.capabilities", "{}");
@@ -482,6 +512,7 @@ void discovery() {
 
 int main() try {
     discovery();
+    hierarchy_evidence();
     maximum_matching();
     bulk_edits();
     diagnostics();

@@ -203,7 +203,7 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1,"exam.maximum":1,"exam.maximumPreview":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1,"exam.maximum":1,"exam.maximumPreview":1,"learning.hierarchy":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
@@ -325,3 +325,27 @@ Limits are 128 groups, 200000 matching rows and 1000000 memberships
 (INVALID). Discovery and matching are cancellable. Preview reserves
 nothing. Start solves again and returns CONFLICT on insufficiency.
 Legacy greedy calls remain unchanged.
+
+### Hierarchical evidence
+
+Call `learning.hierarchy` with `{"now":0}` for topic paths. Empty response
+
+```json
+{"by":"topic","total":{"sessions":0,"presentations":0,"correct":0,"wrong":0,"blank":0,"pending":0,"graded":0,"uniquePresented":0,"uniqueGraded":0,"firstCorrect":0,"latestCorrect":0,"improved":0,"declined":0,"repeatGrades":0,"accuracy":null,"firstAccuracy":null,"latestAccuracy":null,"current":{"active":0,"eligible":0,"due":0,"graded":0}},"groups":[]}
+```
+
+Required now is UTC milliseconds through 253402300799999. Optional from
+(inclusive, default 0) and until (exclusive, default INT64_MAX) select
+completion timestamps. Require from < until. First and latest grades use
+persisted completion order in that window. Only correct and wrong count
+as grades. Improved and declined compare first with latest per row.
+Accuracy divides correct by graded. First and latest divide respective
+correct counts by uniqueGraded. Undefined ratios are null.
+Optional by is exam, section, topic or type. Each group contains path
+(an array through that hierarchy level or a single response type) and
+evidence (same fields as total). Historical paths come from snapshots.
+Current counts use active rows under today's path, including due at or
+before now regardless of eligibility. Current graded counts the intersection
+with rows graded under that path. Sessions and rows can span groups,
+so use total for deduplicated counts. Cancellation polls during session,
+bank and group iteration. Memory grows with distinct path/row pairs.

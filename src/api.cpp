@@ -1099,6 +1099,104 @@ Json analytics(sqlite3 *db, const Progress &progress) {
             {"retention", {{"graded", spaced}, {"correct", retained}}}};
 }
 
+struct EvidenceGroup {
+    struct Outcome { int64_t grades = 0; bool first = false, latest = false; };
+    std::map<int64_t,Outcome> seen;
+    int64_t sessions = 0, lastSession = 0, correct = 0, wrong = 0, blank = 0, pending = 0;
+    int64_t active = 0, available = 0, due = 0, covered = 0;
+
+    void observe(int64_t session, int64_t id, const Json &state) {
+        if (lastSession != session) {
+            lastSession = session;
+            ++sessions;
+        }
+        auto &row = seen[id];
+        if (state == "blank") ++blank;
+        else if (state == "pending") ++pending;
+        else {
+            row.latest = state == "correct";
+            if (row.grades++ == 0) row.first = row.latest;
+            if (row.latest) ++correct;
+            else ++wrong;
+        }
+    }
+
+    Json report() const {
+        int64_t graded = 0, first = 0, latest = 0, improved = 0, declined = 0;
+        for (const auto &[id,row] : seen) {
+            if (!row.grades) continue;
+            ++graded;
+            first += row.first;
+            latest += row.latest;
+            improved += !row.first && row.latest;
+            declined += row.first && !row.latest;
+        }
+        auto ratio = [](int64_t n, int64_t d) -> Json {
+            return d ? Json(static_cast<double>(n)/static_cast<double>(d)) : Json(nullptr);
+        };
+        return {{"sessions",sessions},{"presentations",correct+wrong+blank+pending},
+                {"correct",correct},{"wrong",wrong},{"blank",blank},{"pending",pending},
+                {"graded",correct+wrong},{"uniquePresented",seen.size()},{"uniqueGraded",graded},
+                {"firstCorrect",first},{"latestCorrect",latest},{"improved",improved},{"declined",declined},
+                {"repeatGrades",correct+wrong-graded},{"accuracy",ratio(correct,correct+wrong)},
+                {"firstAccuracy",ratio(first,graded)},{"latestAccuracy",ratio(latest,graded)},
+                {"current",{{"active",active},{"eligible",available},{"due",due},{"graded",covered}}}};
+    }
+};
+
+Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
+    auto from = nonnegative_integer(request.value("from",Json(0)));
+    auto until = nonnegative_integer(request.value("until",Json(INT64_MAX)));
+    auto now = nonnegative_integer(request.at("now"));
+    require(from < until && now <= 253402300799999LL,"invalid evidence times");
+    auto by = request.value("by",std::string("topic"));
+    require(by=="exam" || by=="section" || by=="topic" || by=="type","invalid dimension");
+    std::map<std::vector<std::string>,EvidenceGroup> groups;
+    EvidenceGroup total;
+    auto group = [&](const Json &item) -> EvidenceGroup & {
+        std::vector<std::string> path;
+        if (by == "type") path.push_back(kind(item));
+        else for (auto name : {"exam","section","topic"}) {
+            path.push_back(item.value(name,std::string()));
+            if (by == name) break;
+        }
+        return groups[path];
+    };
+    each_attempt(db,progress,[&](const Json &attempt,const Json &items) {
+        const auto &result = attempt.at("result");
+        auto time = nonnegative_integer(result.at("completedAt"));
+        if (time < from || time >= until) return;
+        auto session = nonnegative_integer(attempt.at("session"));
+        for (size_t i=0;i<items.size();++i) {
+            auto id = nonnegative_integer(attempt.at("rows").at(i));
+            const auto &state = result.at("states").at(i);
+            total.observe(session,id,state);
+            group(items.at(i)).observe(session,id,state);
+        }
+    },true);
+    Statement read(db,"SELECT q.id,q.projection,coalesce(r.payload,'null') FROM question q "
+                      "LEFT JOIN review r ON r.question=q.id WHERE q.deleted=0 ORDER BY q.id");
+    while (read.row()) {
+        auto item = read.json(1), schedule = read.json(2);
+        bool usable = eligible(item);
+        bool due = !schedule.is_null() && nonnegative_integer(schedule.at("due")) <= now;
+        for (auto *bucket : {&total,&group(item)}) {
+            ++bucket->active;
+            bucket->available += usable;
+            bucket->due += due;
+            auto it = bucket->seen.find(read.integer(0));
+            bucket->covered += it != bucket->seen.end() && it->second.grades;
+        }
+        if (total.active % 256 == 0) progress.report(total.active,0);
+    }
+    Json output = Json::array();
+    for (const auto &[path,bucket] : groups) {
+        output.push_back({{"path",path},{"evidence",bucket.report()}});
+        if (output.size() % 256 == 0) progress.report(output.size(),0);
+    }
+    return {{"by",by},{"total",total.report()},{"groups",std::move(output)}};
+}
+
 Json evidence(sqlite3 *db, const Json &request, const Progress &progress) {
     auto from = nonnegative_integer(request.value("from", Json(0)));
     auto until = nonnegative_integer(request.value("until", Json(INT64_MAX)));
@@ -1650,7 +1748,7 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
                               {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
-                              {"exam.maximum",1},{"exam.maximumPreview",1}}},
+                              {"exam.maximum",1},{"exam.maximumPreview",1},{"learning.hierarchy",1}}},
                 {"formats", {"json","jsonl","csv"}},
                 {"types", {"choice","truefalse","fill","numerical","descriptive"}},
                 {"selection", {"greedy","adaptive","seeded","maximum-v1"}},
@@ -1738,6 +1836,7 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         return session(db, request, op, progress);
     if (op == "attempt.history")
         return history(db, progress);
+    if (op == "learning.hierarchy") return hierarchy(db,request,progress);
     if (op == "learning.evidence") return evidence(db, request, progress);
     if (op == "review.workload") return workload(db, request, progress);
     if (op == "learning.breakdown") return breakdown(db, request, progress);
