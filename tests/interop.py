@@ -54,6 +54,22 @@ def schema(path):
         db.close()
 
 
+def verify_migration(path):
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        indexes = {name for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
+        assert {"session_completion_order", "session_chronology", "active_questions", "review_due",
+                "question_prompt", "question_section", "question_topic", "question_exam", "question_type"} <= indexes
+        for table in ("archive", "review", "concept"):
+            refs = db.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+            assert len(refs) == (2 if table == "concept" else 1)
+            assert all(row[2] == "question" and row[4] == "id" for row in refs)
+    finally:
+        db.close()
+
+
 if not __debug__:
     raise RuntimeError("Run without Python optimization so assertions are active")
 first, legacy, third, desktop, candidate = map(library, sys.argv[1:])
@@ -85,6 +101,7 @@ for version, previous in [(1, first), (3, third)]:
             assert call("exam.resume", session=2)["questions"][0]["prompt"] == "Original"
             assert call("exam.complete", session=2, responses=[{"selection": ["old"]}, {}])["correct"] == 1
         assert schema(source) == 4
+        verify_migration(source)
         refused = Ptr()
         status = previous.hasu_open(os.fsencode(source), c.byref(refused), None)
         assert status == 6 and not refused.value and schema(source) == 4
@@ -123,6 +140,7 @@ with tempfile.TemporaryDirectory() as folder:
         call("question.patch", row=1, revision=1, fields={"prompt": "Changed"})
         call("study.create", id="set", rows=[2, 1])
     assert schema(source) == 4
+    verify_migration(source)
     refused = Ptr()
     status = legacy.hasu_open(os.fsencode(source), c.byref(refused), None)
     assert status == 6 and not refused.value and schema(source) == 4

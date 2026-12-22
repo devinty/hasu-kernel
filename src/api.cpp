@@ -36,6 +36,8 @@ public:
     Statement(sqlite3 *db, const char *sql) : db(db) {
         check(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
     }
+    Statement(const Statement &) = delete;
+    Statement &operator=(const Statement &) = delete;
     ~Statement() { sqlite3_finalize(stmt); }
     void bind(int position, const std::string &value) {
         check(db, sqlite3_bind_text64(stmt, position, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
@@ -74,6 +76,8 @@ class Transaction {
     bool active = true;
 public:
     Transaction(sqlite3 *db, bool write) : db(db) { exec(db, write ? "BEGIN IMMEDIATE" : "BEGIN"); }
+    Transaction(const Transaction &) = delete;
+    Transaction &operator=(const Transaction &) = delete;
     ~Transaction() {
         if (active)
             sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -85,6 +89,16 @@ public:
 };
 
 void check_layout(sqlite3 *db, int64_t schema) {
+    Statement constraints(db, R"(
+        SELECT EXISTS(SELECT 1 FROM pragma_table_info('question') WHERE name='id' AND pk=1)
+           AND EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='id' AND pk=1)
+           AND EXISTS(SELECT 1 FROM pragma_foreign_key_list('review')
+                      WHERE "table"='question' AND "from"='question' AND "to"='id')
+           AND (SELECT count(DISTINCT "from") FROM pragma_foreign_key_list('concept')
+                WHERE "table"='question' AND "from" IN ('first','second') AND "to"='id')=2
+    )");
+    if (!constraints.row() || !constraints.integer(0))
+        throw Failure(HASU_STORAGE, "missing workspace key constraints");
     Statement questions(db, "SELECT id,payload,projection,context FROM question LIMIT 0");
     Statement profiles(db, "SELECT id,payload FROM profile LIMIT 0");
     Statement sessions(db, "SELECT id,snapshot,result,responses FROM session LIMIT 0");
@@ -92,6 +106,13 @@ void check_layout(sqlite3 *db, int64_t schema) {
     Statement concepts(db, "SELECT first,second FROM concept LIMIT 0");
     if (schema >= 2) {
         Statement order(db, "SELECT completion_order FROM session LIMIT 0");
+        Statement index(db, R"(
+            SELECT 1 FROM pragma_index_list('session')
+            WHERE name='session_completion_order' AND "unique"=1
+              AND (SELECT count(*) FROM pragma_index_info('session_completion_order'))=1
+              AND EXISTS(SELECT 1 FROM pragma_index_info('session_completion_order') WHERE name='completion_order')
+        )");
+        if (!index.row()) throw Failure(HASU_STORAGE, "missing unique completion sequence");
     }
     if (schema >= 3) {
         Statement index(db, "SELECT revision,exam,section,topic,type,prompt FROM question LIMIT 0");
@@ -103,21 +124,43 @@ void check_layout(sqlite3 *db, int64_t schema) {
     }
 }
 
+void check_snapshot(const Json &snapshot);
+void check_lengths(const Json &result, const Json &responses, const Json &rows);
+
 void check_data(sqlite3 *db, int64_t schema) {
     Statement fk(db, "PRAGMA foreign_key_check");
     if (fk.row()) throw Failure(HASU_STORAGE, "broken workspace references");
-    auto verify = [&](const char *sql) {
-        Statement invalid(db, sql);
-        if (invalid.row()) throw Failure(HASU_STORAGE, "invalid workspace JSON");
+    // Use the same parser as normal reads. SQLite json_valid alone accepts
+    // duplicate keys and can stop at a NUL inside a stored text value.
+    auto objects = [&](const char *sql, int columns) {
+        Statement read(db, sql);
+        while (read.row()) {
+            for (int i = 0; i < columns; ++i)
+                if (!read.json(i).is_object()) throw Failure(HASU_STORAGE, "expected stored JSON object");
+        }
     };
-    verify("SELECT 1 FROM question WHERE NOT json_valid(payload) OR NOT json_valid(projection) "
-           "OR NOT json_valid(context) LIMIT 1");
-    verify("SELECT 1 FROM profile WHERE NOT json_valid(payload) LIMIT 1");
-    verify("SELECT 1 FROM review WHERE NOT json_valid(payload) LIMIT 1");
-    verify("SELECT 1 FROM session WHERE NOT json_valid(snapshot) OR (result IS NULL)!=(responses IS NULL) "
-           "OR (result IS NOT NULL AND (NOT json_valid(result) OR NOT json_valid(responses))) LIMIT 1");
-    if (schema >= 3) verify("SELECT 1 FROM archive WHERE NOT json_valid(payload) LIMIT 1");
-    if (schema >= 4) verify("SELECT 1 FROM study_set WHERE NOT json_valid(rows) LIMIT 1");
+    objects("SELECT payload,projection,context FROM question", 3);
+    objects("SELECT payload FROM profile", 1);
+    objects("SELECT payload FROM review", 1);
+    if (schema >= 3) objects("SELECT payload FROM archive", 1);
+    if (schema >= 4) {
+        Statement sets(db, "SELECT rows FROM study_set");
+        while (sets.row())
+            if (!sets.json(0).is_array()) throw Failure(HASU_STORAGE, "invalid study membership");
+    }
+    Statement sessions(db, schema == 1 ?
+        "SELECT snapshot,result,responses,result IS NOT NULL,responses IS NOT NULL,1 FROM session" :
+        "SELECT snapshot,result,responses,result IS NOT NULL,responses IS NOT NULL,"
+        "(result IS NULL AND completion_order IS NULL) OR (result IS NOT NULL AND "
+        "typeof(completion_order)='integer' AND completion_order>0) FROM session");
+    while (sessions.row()) {
+        auto snapshot = sessions.json(0);
+        check_snapshot(snapshot);
+        if (sessions.integer(3) != sessions.integer(4) || !sessions.integer(5))
+            throw Failure(HASU_STORAGE, "inconsistent session completion");
+        if (sessions.integer(3))
+            check_lengths(sessions.json(1), sessions.json(2), snapshot.at("rows"));
+    }
 }
 
 int64_t inspect_schema(sqlite3 *db) {
@@ -137,6 +180,9 @@ void connect(hasu_workspace &handle, const char *path, int flags) {
     check(handle.db, code);
     check(handle.db, sqlite3_busy_timeout(handle.db, 5000));
     exec(handle.db, "PRAGMA foreign_keys=ON");
+    Statement enforcement(handle.db, "PRAGMA foreign_keys");
+    if (!enforcement.row() || enforcement.integer(0) != 1)
+        throw Failure(HASU_STORAGE, "SQLite foreign key enforcement unavailable");
 }
 
 Json protect(const Json &request, bool backup, const Progress &progress) {
@@ -516,12 +562,31 @@ void check_snapshot(const Json &snapshot) {
         snapshot.at("rows").size() != snapshot.at("items").size() ||
         !snapshot.contains("marking") || !snapshot.at("marking").is_object())
         throw Failure(HASU_STORAGE, "invalid session snapshot");
+    try {
+        std::set<int64_t> ids;
+        for (const auto &row : snapshot.at("rows")) {
+            auto id = nonnegative_integer(row);
+            require(id && ids.insert(id).second, "invalid snapshot row");
+        }
+        for (const auto &item : snapshot.at("items")) validate_question(item);
+        validate_marking(snapshot.at("marking"), true);
+    } catch (const Failure &) {
+        throw Failure(HASU_STORAGE, "invalid session snapshot data");
+    } catch (const Json::exception &) {
+        throw Failure(HASU_STORAGE, "invalid session snapshot type");
+    }
 }
 
 void check_lengths(const Json &result, const Json &responses, const Json &rows) {
     if (!result.contains("states") || !result.at("states").is_array() ||
         result.at("states").size() != rows.size() || !responses.is_array() || responses.size() != rows.size())
         throw Failure(HASU_STORAGE, "inconsistent attempt lengths");
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto &state = result.at("states").at(i);
+        if (!responses.at(i).is_object() ||
+            (state != "correct" && state != "wrong" && state != "blank" && state != "pending"))
+            throw Failure(HASU_STORAGE, "invalid attempt state or response");
+    }
 }
 
 template<class Visit>
@@ -544,8 +609,6 @@ void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool seque
         check_lengths(result, responses, rows);
         try {
             nonnegative_integer(result.at("completedAt"));
-            for (const auto &row : rows)
-                nonnegative_integer(row);
             visit(Json{{"session", read.integer(0)}, {"result", result}, {"responses", responses}, {"rows", rows}}, snapshot.at("items"));
         } catch (const Json::exception &) {
             throw Failure(HASU_STORAGE, "invalid attempt data");
@@ -787,10 +850,15 @@ Json session(sqlite3 *db, const Json &request, std::string_view op, const Progre
     auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     result["completedAt"] = now;
-    Statement save(db, "UPDATE session SET result=?,responses=?,completion_order=(SELECT coalesce(max(completion_order),0)+1 FROM session WHERE completion_order IS NOT NULL) WHERE id=?");
+    Statement sequence(db, "SELECT coalesce(max(completion_order),0) FROM session WHERE completion_order IS NOT NULL");
+    sequence.row();
+    auto previous = sequence.integer(0);
+    if (previous < 0 || previous == INT64_MAX) throw Failure(HASU_STORAGE, "invalid completion sequence");
+    Statement save(db, "UPDATE session SET result=?,responses=?,completion_order=? WHERE id=?");
     save.bind(1, result.dump());
     save.bind(2, responses.dump());
-    save.bind(3, id);
+    save.bind(3, previous + 1);
+    save.bind(4, id);
     save.row();
     return result;
 }

@@ -240,6 +240,49 @@ int migration_fault(sqlite3 *db, char **, const sqlite3_api_routines *) {
     }, db);
 }
 
+void storage(const std::string &path) {
+    hasu_workspace *bad = nullptr;
+    CHECK(hasu_open((path + "/missing/study.db").c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+    auto db = open(path);
+    call(db.get(), "question.import", R"([{"prompt":"P","type":"fill","answer":"a"},
+                                         {"prompt":"Q","type":"fill","answer":"b"}])");
+    call(db.get(), "exam.start", R"({"count":2})");
+    call(db.get(), "exam.start", R"({"count":2})");
+    call(db.get(), "exam.complete", R"({"session":1,"responses":[{},{}]})");
+    call(db.get(), "concept.link", R"({"first":1,"second":999})", HASU_STORAGE);
+    CHECK(call(db.get(), "concept.list", "{}").empty());
+    sqlite3 *raw = nullptr;
+    CHECK(sqlite3_open(path.c_str(), &raw) == SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> lock(raw, sqlite3_close);
+    CHECK(sqlite3_exec(raw, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    const auto submit = R"({"session":2,"responses":[{},{}]})";
+    call(db.get(), "exam.complete", submit, HASU_STORAGE);
+    CHECK(sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+    lock.reset();
+    CHECK(call(db.get(), "exam.result", R"({"session":2})").at("completed") == false);
+    sql(path, "UPDATE session SET completion_order=9223372036854775807 WHERE id=1");
+    call(db.get(), "exam.complete", submit, HASU_STORAGE);
+    sql(path, "UPDATE session SET completion_order=1 WHERE id=1;"
+              "UPDATE session SET snapshot=json_set(snapshot,'$.rows[1]',1) WHERE id=2");
+    call(db.get(), "exam.complete", submit, HASU_STORAGE);
+    CHECK(call(db.get(), "attempt.history", "{}").size() == 1);
+    sql(path, "UPDATE session SET snapshot=json_set(snapshot,'$.rows[1]',2) WHERE id=2;"
+              "CREATE TRIGGER abort_submit AFTER UPDATE ON session BEGIN SELECT RAISE(ABORT,'test'); END;");
+    call(db.get(), "exam.complete", submit, HASU_STORAGE);
+    CHECK(call(db.get(), "exam.result", R"({"session":2})").at("completed") == false);
+    sql(path, "DROP TRIGGER abort_submit");
+    CHECK(call(db.get(), "exam.complete", submit).at("points") == 0);
+    CHECK(call(db.get(), "attempt.history", "{}").size() == 2);
+    db.reset();
+    integrity(path);
+    sql(path, "DROP INDEX session_completion_order");
+    CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+    sql(path, "CREATE UNIQUE INDEX session_completion_order ON session(completion_order) WHERE completion_order IS NOT NULL;"
+              "DROP TABLE review; CREATE TABLE review(question INTEGER PRIMARY KEY,payload TEXT NOT NULL);");
+    CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+    std::filesystem::remove(path);
+}
+
 void protection(const std::string &path) {
     namespace fs = std::filesystem;
     auto utility = open(":memory:");
@@ -303,9 +346,11 @@ void protection(const std::string &path) {
             sql(path, "DROP INDEX session_chronology; DROP INDEX session_completion_order;"
                       "ALTER TABLE session DROP COLUMN completion_order; PRAGMA user_version=1; VACUUM;");
         if (version == 2) {
-            sql(path, "UPDATE question SET payload='broken' WHERE id=4");
-            CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
-            CHECK(inspect().at("schema") == 2);
+            for (auto invalid : {"'broken'", "'{}'||char(0)||'trailing'", R"('{"prompt":"x","prompt":"y"}')", "'[]'"}) {
+                sql(path, ("UPDATE question SET payload=" + std::string(invalid) + " WHERE id=4").c_str());
+                CHECK(hasu_open(path.c_str(), &bad, nullptr) == HASU_STORAGE && !bad);
+                CHECK(inspect().at("schema") == 2);
+            }
             sql(path, R"(UPDATE question SET payload='{"prompt":"Manual","type":"essay"}' WHERE id=4)");
             for (bool interrupt : {false,true}) {
                 interruptMigration = interrupt;
@@ -714,6 +759,7 @@ int main(int argc, char **argv) try {
     evidence(path);
     browse_sets(path);
     resume_exam(path);
+    storage(path);
     protection(path);
     workflows(path);
     boundaries();
