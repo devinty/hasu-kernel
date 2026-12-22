@@ -95,6 +95,115 @@ void queries() {
     CHECK(call(db.get(), "exam.preview", R"({"count":4})")["available"] == false);
 }
 
+void grading_matrix() {
+    auto db = open(":memory:");
+    Json bank = Json::array();
+    for (int i = 0; i < 120; ++i) {
+        bank.push_back({{"prompt","Pick"},{"section",i % 2 ? "S" : "T"},{"topic","shared"},
+                        {"choices",{"a","b","c"}},{"correct",i % 3}});
+    }
+    call(db.get(), "question.import", bank.dump());
+    std::mt19937 random(71);
+    int totalCorrect = 0, totalWrong = 0, totalBlank = 0;
+    for (int trial = 0; trial < 12; ++trial) {
+        auto exam = call(db.get(), "exam.start", R"({"count":120,"marking":{"correct":1,"wrong":1}})");
+        Json responses = Json::array(), states = Json::array();
+        int correct = 0, wrong = 0, blanks = 0;
+        for (int i = 0; i < 120; ++i) {
+            int mode = trial < 3 ? trial : trial == 3 ? i % 2 : random() % 3;
+            if (mode == 2) {
+                responses.push_back(Json::object());
+                states.push_back("blank");
+                ++blanks;
+            } else {
+                responses.push_back({{"selection",{(i + mode) % 3}}});
+                states.push_back(mode ? "wrong" : "correct");
+                if (mode) ++wrong;
+                else ++correct;
+            }
+        }
+        auto request = Json{{"session",exam.at("session")},{"responses",responses}}.dump();
+        auto score = call(db.get(), "exam.complete", request);
+        CHECK(score.at("states") == states && score.at("points") == correct - wrong);
+        CHECK(score.at("maxPoints") == 120 && score.at("penalty") == wrong && score.at("blank") == blanks);
+        CHECK(score["sections"][0]["total"] == 60 && score["sections"][1]["total"] == 60);
+        call(db.get(), "exam.complete", request, HASU_CONFLICT);
+        totalCorrect += correct;
+        totalWrong += wrong;
+        totalBlank += blanks;
+    }
+    call(db.get(), "exam.start", "{}");
+    auto stats = call(db.get(), "learning.evidence", "{}");
+    CHECK(stats.at("sessions") == 12 && stats.at("uniqueGraded") == 120);
+    CHECK(stats.at("correct") == totalCorrect && stats.at("wrong") == totalWrong && stats.at("blank") == totalBlank);
+    auto topics = call(db.get(), "learning.breakdown", R"({"by":"topic"})");
+    CHECK(topics.size() == 1 && topics[0]["total"] == 1440 && topics[0]["graded"] == 1440 - totalBlank);
+
+    auto partial = open(":memory:");
+    call(partial.get(), "question.import", R"({"prompt":"Several","choices":["a","b","c","d"],"correct":[0,2],"maxMarks":4})");
+    for (int mask = 0; mask < 16; ++mask) {
+        auto exam = call(partial.get(), "exam.start", R"({"marking":{"profileScoring":true,"partial":true,"selectionPenalty":0.5}})");
+        Json selection = Json::array();
+        for (int i = 3; i >= 0; --i) if (mask & (1 << i)) selection.push_back(i);
+        int hits = (mask & 1) + ((mask >> 2) & 1);
+        int misses = ((mask >> 1) & 1) + ((mask >> 3) & 1);
+        auto request = Json{{"session",exam.at("session")},{"responses",{{{"selection",selection}}}}}.dump();
+        auto result = call(partial.get(), "exam.complete", request);
+        CHECK(result["points"] == std::max(0., 2. * hits - 0.5 * misses));
+        CHECK(result["states"][0] == (mask == 5 ? "correct" : mask ? "wrong" : "blank"));
+    }
+}
+
+void mutations() {
+    auto started = std::chrono::steady_clock::now();
+    std::mt19937 random(30271);
+    const std::string seeds[] = {
+        R"({"prompt":"Q","choices":["α","β"],"correct":0})",
+        R"({"section":"S","questions":[{"prompt":"N","type":"numeric","answer":12}]})",
+        "{\"prompt\":\"x\"}\n{\"prompt\":\"y\"}",
+        "prompt,type,answer\r\n\"a,b\",fill,word\r\n",
+        R"({"prompt":"Q","opaque":{"a":[true,null,"x"]}})"
+    };
+    auto db = open(":memory:");
+    int accepted = 0;
+    for (int i = 0; i < 1000; ++i) {
+        auto input = seeds[i % 5];
+        int edits = 1 + random() % 4;
+        while (edits-- && !input.empty()) {
+            auto offset = random() % input.size();
+            char value = static_cast<char>(1 + random() % 255);
+            switch (random() % 3) {
+            case 0: input.erase(offset,1); break;
+            case 1: input[offset] = value; break;
+            default: input.insert(offset,1,value);
+            }
+        }
+        char *output = nullptr, *error = nullptr;
+        auto status = hasu_call(db.get(), "question.preview", input.c_str(), nullptr, nullptr, &output, &error);
+        std::unique_ptr<char, decltype(&hasu_free)> response(output, hasu_free), detail(error, hasu_free);
+        CHECK(status == HASU_OK || status == HASU_INVALID);
+        if (status == HASU_INVALID) {
+            CHECK(!output && error);
+            call(db.get(), "question.import", input, HASU_INVALID);
+        } else {
+            CHECK(output && !error);
+            auto preview = Json::parse(output);
+            CHECK(call(db.get(), "question.import", input).at("added") == preview.at("total"));
+            auto bank = call(db.get(), "question.export", "{}");
+            CHECK(bank.at("questions").size() == preview.at("total"));
+            auto copy = open(":memory:");
+            call(copy.get(), "question.import", bank.dump());
+            CHECK(call(copy.get(), "question.export", "{}") == bank);
+            ++accepted;
+            db = open(":memory:");
+        }
+        CHECK(call(db.get(), "question.list", "{}").empty());
+    }
+    CHECK(accepted > 0 && accepted < 1000);
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    std::cout << "1000 mutations, " << accepted << " accepted in " << duration.count() << " ms\n";
+}
+
 void projections() {
     auto db = open(":memory:");
     Json bad = Json::parse(R"([
@@ -217,6 +326,8 @@ void cancellation() {
 int main() try {
     allocation_parity();
     queries();
+    grading_matrix();
+    mutations();
     projections();
     preservation();
     cancellation();
