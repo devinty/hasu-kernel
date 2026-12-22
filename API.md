@@ -405,3 +405,24 @@ due (earliest first, unscheduled last). Ties use ascending row. Row modes
 seek directly. Other modes scan matches with a bounded ordered page and
 reconstruct the pivot by ID. Limit serialized filters to 64 KiB and retained
 order labels to 16 MiB. Tokens include filters, so keep them private.
+
+## Review and organization guards
+
+review.read requires row. review.rate additionally requires the token
+from that read and the normal rating and now values. Both return row,
+schedule (null if unrated) and token. Tokens are row and handle specific.
+Reopening, writes and even rolled-back writes may require a fresh read.
+A stale token or hidden row conflicts. A missing row returns NOT_FOUND.
+The final callback is before commit. Explicit client timestamps can
+regress as in review.record. No automatic exam rating is performed.
+
+study.edit requires id, study.read token and action. Insert (insert) takes
+rows and zero-based position. Remove (remove) takes current rows to drop.
+Reorder requires a permutation, replace takes the full new order and
+union appends missing members of other in their original order. Action
+identifiers are lowercase. Union preserves hidden references. Existing
+hidden members can stay or be explicitly removed. No operation deletes
+questions. Duplicate rows and results over 10000 members are invalid.
+Returns the updated study.read shape. study.summary requires id and now.
+Available means active and eligible. Due and evidence counts cover active
+members. Lists identify missing, hidden and unresolved members by row.

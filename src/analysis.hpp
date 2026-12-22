@@ -16,4 +16,7 @@ Histories histories(sqlite3 *, const Progress &);
 std::set<int64_t> members(sqlite3 *, const Json &);
 Json query(hasu_workspace &, const Json &, const Progress &);
 Json summary(int64_t, int64_t, const Json &, bool);
+Json guarded_review(hasu_workspace &,const Json &,const Progress &,bool);
+Json set_summary(sqlite3 *,const Json &,const Progress &);
+Json set_edit(hasu_workspace &,const Json &,const Progress &);
 }

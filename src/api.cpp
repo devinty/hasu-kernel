@@ -1701,12 +1701,20 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "question.duplicates") return duplicates(db,request,progress);
     if (op == "learning.equivalence") return hierarchy(db,request,progress,true);
     if (op == "question.query") return query(workspace,request,progress);
+    if (op == "review.read") return guarded_review(workspace,request,progress,false);
+    if (op == "review.rate") return guarded_review(workspace,request,progress,true);
+    if (op == "study.summary") return set_summary(db,request,progress);
+    if (op == "study.edit") return set_edit(workspace,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"study.edit",1},
+                              {"study.summary",1},
+                              {"review.rate",1},
+                              {"review.read",1},
                               {"question.query",1},
                               {"learning.equivalence",1},
                               {"question.duplicates",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
@@ -1949,7 +1957,8 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         const bool importing = op == "question.import" || op == "question.preview";
         if (importing) progress.report(0, 0);
         const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);
-        const bool write = op == "question.bulkApply" || op == "question.bulkUndo" ||
+        const bool write = op == "review.rate" || op == "study.edit" ||
+                           op == "question.bulkApply" || op == "question.bulkUndo" ||
                            op == "study.create" || op == "study.replace" || op == "study.remove" ||
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||

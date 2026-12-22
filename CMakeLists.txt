@@ -8,7 +8,7 @@ find_package(SQLite3 3.46.1 EXACT REQUIRED)
 find_package(nlohmann_json 3.11.3 EXACT REQUIRED)
 find_package(ICU 76.1 EXACT REQUIRED COMPONENTS uc)
 
-add_library(hasu_kernel src/api.cpp src/engine.cpp src/import.cpp src/matching.cpp src/duplicates.cpp src/query.cpp)
+add_library(hasu_kernel src/api.cpp src/engine.cpp src/import.cpp src/matching.cpp src/duplicates.cpp src/query.cpp src/organization.cpp)
 add_library(Hasu::Kernel ALIAS hasu_kernel)
 target_compile_features(hasu_kernel PRIVATE cxx_std_20)
 target_include_directories(hasu_kernel PUBLIC

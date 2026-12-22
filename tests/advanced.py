@@ -117,5 +117,48 @@ class Contract(unittest.TestCase):
         self.fails(1,"question.query",sort="id; DROP TABLE question")
 
 
+    def test_review(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            path=tmp+"/reviews"
+            with Handle(lib,path) as a, Handle(lib,path) as b:
+                a("question.import",prompt="Q")
+                first=a("review.read",row=1)
+                other=b("review.read",row=1)
+                self.assertIsNone(first["schedule"])
+                a.cancel("review.rate",dict(row=1,token=first["token"],now=100,rating="Easy"))
+                first=a("review.read",row=1)
+                self.assertIsNone(first["schedule"])
+                rated=a("review.rate",row=1,token=first["token"],now=100,rating="Good")
+                self.assertEqual(rated["schedule"]["due"],86400100)
+                with self.assertRaises(RuntimeError) as error:
+                    b("review.rate",row=1,token=other["token"],now=200,rating="Again")
+                self.assertEqual(error.exception.args[1],6)
+            with Handle(lib,path) as reopened:
+                with self.assertRaises(RuntimeError):
+                    reopened("review.rate",row=1,token=rated["token"],now=0,rating="Hard")
+                self.assertEqual(reopened("review.read",row=1)["schedule"],rated["schedule"])
+                reopened("question.delete",row=1,revision=1)
+                with self.assertRaises(RuntimeError):
+                    reopened("review.read",row=1)
+        self.fails(4,"review.read",row=9)
+
+    def test_set_edit(self):
+        self.call("question.import",questions=[dict(prompt="P",type="fill",answer="x"),dict(prompt="Q"),dict(prompt="R")])
+        self.call("study.create",id="set",rows=[1,2])
+        self.call("study.create",id="other",rows=[2,3])
+        self.call("question.delete",row=2,revision=1)
+        token=self.call("study.read",id="set")["token"]
+        union=self.call("study.edit",id="set",action="union",other="other",token=token)
+        self.assertEqual(union["rows"],[1,2,3])
+        self.fails(6,"study.edit",id="set",action="remove",rows=[2],token=token)
+        info=self.call("study.summary",id="set",now=0)
+        self.assertEqual((info["available"],info["hidden"],info["unresolved"]),(1,[2],[3]))
+        ordered=self.call("study.edit",id="set",action="reorder",rows=[3,1,2],token=union["token"])
+        smaller=self.call("study.edit",id="set",action="remove",rows=[1],token=ordered["token"])
+        final=self.call("study.edit",id="set",action="insert",rows=[1],position=2,token=smaller["token"])
+        self.assertEqual(final["rows"],[3,2,1])
+
+
 if __name__ == "__main__":
     unittest.main()

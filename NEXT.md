@@ -43,3 +43,4 @@ Follow-up: ordinal diagnostic paths, mixed invalid records, context warnings, in
 Shared internal storage helpers extracted for upcoming query, practice and health modules. Debug shared suite 3/3 plus four ABI tests passed.
 Exact source, delivered, ID and conflict groups plus retrospective duplicate-aware evidence passed six focused ABI tests. Next query and practice.
 Advanced query passed all six orderings and compound predicates in tests/advanced.py. Next practice planning and guarded review.
+Review read/rate and study.edit/summary passed nine ABI tests including stale cross-handle writes, cancellation, restart and hidden members.

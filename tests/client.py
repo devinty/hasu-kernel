@@ -43,3 +43,13 @@ class Handle:
             return json.loads(c.string_at(response))
         finally:
             self.lib.hasu_free(response)
+
+    def cancel(self, op, request, at_final=True):
+        @c.CFUNCTYPE(c.c_int32, Ptr, c.c_uint64, c.c_uint64)
+        def callback(_, done, total):
+            return int(not at_final or (total > 0 and done == total))
+
+        response = Ptr()
+        status = self.lib.hasu_call(self.ptr, op.encode(), json.dumps(request).encode(),
+                                    callback, None, c.byref(response), None)
+        assert status == 3 and not response.value
