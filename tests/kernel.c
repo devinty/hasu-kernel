@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+_Static_assert(sizeof(hasu_status) == 4, "ABI 1 status size");
+_Static_assert(HASU_OK == 0 && HASU_INVALID == 1 && HASU_STORAGE == 2 && HASU_CANCELLED == 3 &&
+               HASU_NOT_FOUND == 4 && HASU_INTERNAL == 5 && HASU_CONFLICT == 6, "ABI 1 status numbers");
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "line %d: %s\n", __LINE__, #test); exit(1); } } while (0)
 

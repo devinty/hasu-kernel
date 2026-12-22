@@ -580,6 +580,46 @@ void seeded_draw(const std::string &path) {
     std::filesystem::remove(path);
 }
 
+void live_backup(const std::string &path) {
+    auto db = open(path);
+    db.reset();
+    sql(path, "PRAGMA journal_mode=WAL;");
+    db = open(path);
+    call(db.get(), "question.import", R"({"prompt":"Before","type":"fill","answer":"yes"})");
+    auto utility = open(":memory:");
+    const auto directory = path + ".live";
+    auto request = Json{{"path",path},{"directory",directory}}.dump();
+    struct Writer {
+        hasu_workspace *handle;
+        bool committed = false;
+    } state{db.get()};
+    // Run a separate worker on a distinct handle after the read snapshot is pinned.
+    auto advance = [](void *context, uint64_t done, uint64_t total) -> int32_t {
+        if (done == 0 && total == 0) {
+            auto &writer = *static_cast<Writer *>(context);
+            std::jthread thread([&] {
+                try {
+                    call(writer.handle, "profile.save", R"({"id":"after"})");
+                    writer.committed = true;
+                } catch (...) {}
+            });
+        }
+        return 0;
+    };
+    char *output = nullptr;
+    auto status = hasu_call(utility.get(), "workspace.backup", request.c_str(), advance, &state, &output, nullptr);
+    hasu_free(output);
+    CHECK(status == HASU_OK && state.committed);
+    auto restored = open(directory + "/workspace.sqlite");
+    CHECK(call(restored.get(), "question.export", "{}") == call(db.get(), "question.export", "{}"));
+    CHECK(call(restored.get(), "profile.list", "{}").empty());
+    CHECK(call(db.get(), "profile.list", "{}").size() == 1);
+    restored.reset();
+    db.reset();
+    std::filesystem::remove_all(directory);
+    std::filesystem::remove(path);
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -690,6 +730,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    live_backup(path);
     seeded_draw(path);
     evidence(path);
     browse_sets(path);
