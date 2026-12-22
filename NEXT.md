@@ -16,3 +16,4 @@ Maximum matching passed 64 quota triples against 256 exhaustive assignments each
 Hierarchy passed Debug shared CTest 3/3, 10/11 versus 1/2 and reclassification. Historical harness passed e7278a1, 6ff12c5, 24ce484, d88ea14. Next extend P0 edge coverage and verify build matrix.
 Focused resolver and seed validation tests passed. Next clean build, packaging and sanitizer checks.
 Installed external C workflow passed Release shared and Debug static. Extended tests/interop.py passed historical binaries, old completion after new maximum allocation, rollback on process exit and competing bulk writers. Continue final matrix.
+Four builds, packaged C, stress, tests-disabled, ASan/UBSan/float-cast-overflow/LSan and 6000 mutations passed. Next TSan and mixed measurements.

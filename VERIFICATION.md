@@ -156,3 +156,42 @@ membership, started another exam and deleted a row. The candidate then
 resumed a draft created before those changes and graded its original items.
 This establishes Kernel interoperability for the tested sequence. Desktop
 worker integration remains an independent acceptance gate.
+
+## Next-generation branch checks
+
+Linux x86-64, GCC 14.2, exact dependencies. Repeat each Debug and
+Release configuration with shared ON and OFF in separate empty folders.
+
+```sh
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build -j3
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$PWD/stage"
+cmake -G Ninja -S tests/consumer -B client -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/stage"
+cmake --build client
+ctest --test-dir client --output-on-failure
+build/kernel_hardening --stress
+```
+
+All four passed 3/3 and installed C 1/1. Release shared stress passed
+four formats of 10000 records. Debug static BUILD_TESTING=OFF also built.
+The extended historical harness ran against e7278a1, 6ff12c5, 24ce484,
+d88ea14 and Release shared in that order. On Linux it exits a child
+process from the final bulk callback and races two writers using pipes.
+This tests process failure, with no simulation of power loss.
+
+```sh
+flags="-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g1"
+cmake -G Ninja -S . -B san -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" -DCMAKE_EXE_LINKER_FLAGS=-no-pie
+cmake --build san -j2
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir san --output-on-failure
+g++ -std=c++20 -Iinclude -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -no-pie tests/mutate_requests.cpp san/libhasu_kernel.a -lsqlite3 -licuuc -o san/mutate
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 san/mutate
+```
+
+Sanitized CTest passed 3/3. Import mutation seed 30271 took 1678 ms
+for 1000 cases. New request mutation seed 9461 took 2127 ms for 5000
+cases with 1621 OK statuses including diagnostic reports. No findings.
+This bounded campaign checks ABI status and buffer handling. It cannot
+establish semantic correctness for every mutated input. System SQLite
+and ICU binaries were uninstrumented.
