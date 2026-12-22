@@ -158,3 +158,91 @@ with tempfile.TemporaryDirectory() as folder:
         assert call("exam.finish", session=2, revision=1)["states"] == ["correct", "blank"]
         assert call("question.page", deleted=True)["items"][0]["revision"] == 3
     print("Schema 2 backup, migration, older binary rejection and schema 4 interoperability passed")
+
+# The newer operations must leave ordinary schema-4 revisions and snapshots.
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / "新.sqlite"
+    with Handle(candidate, path) as call:
+        call("question.import", questions=[
+            dict(prompt="one", type="fill", answer="a", section="A"),
+            dict(prompt="two", type="fill", answer="b", section="B")])
+        selection = [dict(row=i, revision=1) for i in (1, 2)]
+        edit = dict(action="patch", fields=dict(topic="T"), rows=selection)
+        undo = call("question.bulkApply", **edit)["undo"]
+        call("exam.maximum", settings=dict(count=2, groups=[{}, dict(section="A")]))
+    with Handle(desktop, path) as call:
+        assert call("question.page")["items"][0]["question"]["topic"] == "T"
+        result = call("exam.complete", session=1, responses=[dict(selection=["b"]), dict(selection=["a"])])
+        assert result["correct"] == 2
+    with Handle(candidate, path) as call:
+        assert call("learning.hierarchy", now=0)["total"]["firstCorrect"] == 2
+        assert call("question.bulkUndo", **undo)["affected"] == 2
+    with Handle(desktop, path) as call:
+        assert call("exam.review", session=1)["result"] == result
+        assert call("question.page")["items"][1]["revision"] == 3
+    verify_migration(path)
+    print("Schema 4 maximum allocation, completion and bulk undo across binaries passed")
+
+    if hasattr(os, "fork"):
+        # Fork with no live handles. Exit from a synchronous callback after
+        # the final update, before hasu_call can commit or run destructors.
+        for target in selection:
+            target["revision"] = 3
+        child = os.fork()
+        if not child:
+            with Handle(candidate, path) as call:
+                @c.CFUNCTYPE(c.c_int32, Ptr, c.c_uint64, c.c_uint64)
+                def interrupt(_, done, total):
+                    if done == total == 2:
+                        os._exit(42)
+                    return 0
+
+                output = Ptr()
+                candidate.hasu_call(call.ptr, b"question.bulkApply", json.dumps(edit).encode(),
+                                    interrupt, None, c.byref(output), None)
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 42
+        with Handle(candidate, path) as call:
+            assert call("exam.review", session=1)["result"] == result
+            for row in (1, 2):
+                item = call("question.detail", row=row)
+                assert item["revision"] == 3 and "topic" not in item["question"]
+        verify_migration(path)
+        print("Process exit before bulk commit rolled back both rows")
+
+        # Both handles open before either writer starts. Each child owns
+        # its SQLite connection and reports only its terminal status.
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        children = []
+        for name in ("left", "right"):
+            child = os.fork()
+            if not child:
+                os.close(ready_r)
+                os.close(go_w)
+                with Handle(candidate, path) as call:
+                    os.write(ready_w, b"1")
+                    os.close(ready_w)
+                    if os.read(go_r, 1) != b"1":
+                        os._exit(99)
+                    try:
+                        call("question.bulkApply", rows=selection, action="patch", fields=dict(topic=name))
+                        status = 0
+                    except RuntimeError as error:
+                        status = error.args[1]
+                os._exit(status)
+            children.append(child)
+        os.close(ready_w)
+        os.close(go_r)
+        ready = os.read(ready_r, 1) + os.read(ready_r, 1)
+        os.close(ready_r)
+        os.write(go_w, b"11")
+        os.close(go_w)
+        statuses = [os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in children]
+        assert ready == b"11" and sorted(statuses) == [0, 6]
+        with Handle(candidate, path) as call:
+            items = call("question.page")["items"]
+            assert [item["revision"] for item in items] == [4, 4]
+            assert items[0]["question"]["topic"] == items[1]["question"]["topic"] in ("left", "right")
+        verify_migration(path)
+        print("Competing bulk writers committed one consistent selection")
