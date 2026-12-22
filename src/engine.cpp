@@ -84,7 +84,7 @@ bool eligible(const Json &question) {
         if (type == "numerical")
             return std::isfinite(number(answer));
         if (type == "fill")
-            return answer.is_string();
+            return answer.is_string() && !folded(answer.get_ref<const std::string &>()).empty();
         return (type == "choice" || type == "truefalse") && options.is_array()
             && answer.is_number_integer() && answer >= 0 && answer < options.size()
             && options.at(answer.get<size_t>()).is_string() && options.at(answer.get<size_t>()) != "";

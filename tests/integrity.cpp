@@ -7,6 +7,39 @@
 #include <thread>
 #include <sqlite3.h>
 
+void projections() {
+    auto db = open(":memory:");
+    Json bad = Json::parse(R"([
+      {"choices":[{"text":"x","isCorrect":true},"y"],"correctIndex":40},
+      {"choices":["x","y"],"correctIndex":42,"answer":"B"},
+      {"choices":["x","y"],"answer":"A,"},
+      {"choices":["x","y"],"answer":"A and"},
+      {"choices":["x","y"],"answer":"A;;B"},
+      {"choices":[{"id":"k","text":"1"},{"id":"k","text":"2"}],"answer":"k"},
+      {"choices":["same","same"],"correctAnswerText":"same"},
+      {"choices":["-1","y"],"correctIndex":-1},
+      {"choices":["x","y"],"answer":[0,null]},
+      {"type":"fill","answer":"　"},
+      {"type":"fill","answer":["valid",{"bad":1}]},
+      {"type":"numerical","correct":1,"tolerance":"oops"}
+    ])");
+    for (auto &record : bad) record["prompt"] = "Repair";
+    auto stats = call(db.get(), "question.preview", bad.dump());
+    CHECK(stats.at("eligible") == 0 && stats.at("unresolved") == bad.size());
+    CHECK(call(db.get(), "question.import", bad.dump()).at("added") == bad.size());
+    CHECK(call(db.get(), "question.export", "{}").at("questions") == bad);
+    call(db.get(), "exam.start", "{}", HASU_CONFLICT);
+    call(db.get(), "exam.practice", R"({"rows":[1]})", HASU_CONFLICT);
+    call(db.get(), "question.patch", R"({"row":1,"revision":1,"fields":{"correctIndex":1}})");
+    call(db.get(), "question.import", R"([
+       {"prompt":"Two","choices":["alpha","beta","gamma"],"answer":"A AND C"},
+       {"prompt":"Literal","choices":["a and b","other"],"correctAnswerText":"a and b"},
+       {"prompt":"Sparse","choices":["x","y"],"correctIndex":"","answer":"A"}])");
+    call(db.get(), "exam.start", R"({"count":4})");
+    CHECK(call(db.get(), "exam.complete", R"({"session":1,"responses":[
+         {"selection":[1]},{"selection":[2,0]},{"selection":[0]},{"selection":[0]}]})").at("correct") == 4);
+}
+
 void preservation() {
     auto db = open(":memory:");
     for (auto input : {R"({"prompt":"Q","uid":18446744073709551616})",
@@ -94,6 +127,7 @@ void cancellation() {
 }
 
 int main() try {
+    projections();
     preservation();
     cancellation();
     return 0;
