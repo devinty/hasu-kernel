@@ -2,6 +2,19 @@
 
 ## Unreleased · ABI 1 · schema 4
 
+### Refinement candidate after d88ea14
+
+- Add read-only inspection, verified SQLite snapshot backup and validation
+  of legacy JSON syntax and foreign keys before committing upgrades.
+  Normal opens now reject read-only connections explicitly.
+- Add opt-in guarded cursors and set edits, Unicode search, facet counts,
+  field patches, import preview and lower-memory import and export.
+- Add preview, checkpoint, resume, guarded submission, reproducible draws,
+  first/latest evidence and due workload. Keep the existing selection,
+  grading and scheduling rules. No new C symbols or schema version.
+- See [contracts and recovery](REFINEMENT.md), [integration gates](ROADMAP.md)
+  and [Linux measurements](BENCHMARKS.md).
+
 ### Desktop workflows
 
 - Add indexed question pages, revisions, reversible deletion, ordered sets,

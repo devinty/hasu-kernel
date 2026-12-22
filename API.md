@@ -143,4 +143,4 @@ include hidden members. Concurrent set saves use last writer wins.
   Call review.record for each explicit learner rating and refresh the queue.
   Reading or completing an exam never advances a schedule.
 
-See [engine refinements](REFINEMENT.md) for separately versioned integration guidance and opt-in operations.
+See [engine refinements](REFINEMENT.md) for separate integration guidance and opt-in operations.

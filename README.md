@@ -35,6 +35,13 @@ The current integration candidate retains the alpha version string, ABI 1
 and upgrades workspaces to schema 4. Back up before opening. Pin a verified Git commit for integration. See the
 [changelog](CHANGELOG.md) for validation changes and release gates.
 
+## Engine refinement candidate
+
+Desktop can continue using d88ea14. See the [separate API guide](REFINEMENT.md)
+for preflight, backup, restore and the optional workflows. Review the
+[handoff](ROADMAP.md) before changing a dependency pin. [Benchmark results](BENCHMARKS.md)
+include reproducible Linux commands and resource limitations.
+
 ## Import regression tests
 
 The hardening test exercises JSON arrays, nested collections, JSON Lines
@@ -43,3 +50,5 @@ legacy aliases and a fancy.ai schema 1 profile. Run the larger version
 with `./build-release/kernel_hardening --stress` after building tests.
 It checks 10,000 records per format, cancellation at the final row,
 export and reimport, scoring, analytics, reopening and SQLite integrity.
+
+See [verification results](VERIFICATION.md) for migration, cross-binary and sanitizer checks.

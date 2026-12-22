@@ -36,3 +36,36 @@ bank excludes tombstones. Study sets hold bounded ordered row arrays and
 retain references during reversible removal. Review due dates use an
 expression index. Schema upgrades build indexes inside the opening transaction,
 which may take time and additional disk space without progress callbacks.
+
+## Refinement candidate
+
+Normal opens use a writable SQLite connection. Inspection uses a separate
+read-only connection and never invokes initialization. Backup pins a read
+transaction, copies SQLite pages and checks the copy before
+publishing a new file. Legacy migration validates foreign keys and JSON
+syntax in the same transaction as DDL. Current-schema opens only resolve
+columns. A preflight result is advisory and does not lock the source for
+a later call.
+
+Optional checkpoint state lives inside the open session snapshot. The
+original items, row order and marking remain fixed. A checkpoint validates
+the same response shapes used by scoring and increments a draft revision
+under the write lock. Guarded completion uses the saved responses. The
+canonical completed result and responses retain their existing columns.
+There is no parallel results store. Evidence reads those columns, using
+submission sequence for first/latest and timestamps for window membership.
+
+Study and browse tokens combine a per-handle random identifier, SQLite
+data_version for other writers and total_changes for local writes. A set
+token also includes its ID. Tokens expire on reopening and can conflict
+conservatively. Row revision checks remain persistent. No new schema,
+trigger or synchronization service is required.
+
+Import keeps the parsed request and an ordered list of references sharing
+inherited context. Projection, validation and insertion run per record.
+Export validates and serializes one row at a time into the ABI output
+string. Bulk input parsing and final output copies are still unbounded in
+file size. Seeded draws shuffle identifiers lazily and fetch projections by
+primary key. Full Unicode case folding runs in a connection-local ICU
+function registered for direct use only. SQLite progress polling makes
+long filtered scans cancellable even when no rows match.
