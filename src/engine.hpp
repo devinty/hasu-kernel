@@ -50,7 +50,12 @@ Json parse_json(std::string_view input, bool strict = true, int limit = 256, con
 Json parse_import(std::string_view input, const Progress &progress, std::string *format = nullptr);
 Json project_context(const Json &source);
 std::string source_prompt(const Json &source);
-Json project_question(const Json &source);
+struct SourceWarnings {
+    bool duplicateOptionId = false, ambiguousAnswer = false, invalidMarking = false;
+    bool badTolerance = false;
+    size_t aliases = 0;
+};
+Json project_question(const Json &source, SourceWarnings *warnings = nullptr);
 std::string kind(const Json &question);
 Json choices(const Json &question);
 Json key(const Json &question);

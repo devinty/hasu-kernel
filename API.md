@@ -252,7 +252,7 @@ format unknown. Unresolved includes invalid rows, indices sample up to
 Index is zero-based discovery order or null at document scope.
 Errors include invalidDocument, missingPrompt, inputLimit (64 MiB),
 unsupportedType and invalidTolerance. Warnings include missingClassification,
-duplicateLabel, multipleAnswerFields, unparsedTolerance, unresolvedKey,
+duplicateLabel, duplicateOptionId, ambiguousAnswer, invalidMarking, multipleAnswerFields, unparsedTolerance, unresolvedKey,
 invalidAnswer, invalidNumber, duplicateId (literal id), duplicateProjection
 (ordered serialized projection including classification) and comparisonLimit
 (16 MiB comparison key budget including estimated overhead). Parser and

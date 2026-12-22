@@ -363,7 +363,7 @@ struct Inspection {
                                 {"severity",fatal ? "error" : "warning"}});
     }
 
-    void check(size_t index, const Json &source, const Json &item) {
+    void check(size_t index, const Json &source, const Json &item, const SourceWarnings &warnings) {
         auto remember = [&](auto &keys, std::string value, const char *code, const char *field) {
             if (keys.contains(value)) add(code,index,field);
             else if (value.size() + 64 <= 16777216 - retained) {
@@ -382,16 +382,14 @@ struct Inspection {
                 add("duplicateLabel",index,"choices");
                 break;
             }
-        int aliases = 0;
-        for (auto field : {"answer","correct","correctAnswer","solution","key","correctIndex","correctIndices"})
-            if (source.contains(field) && !source.at(field).is_null()) ++aliases;
-        if (aliases > 1) add("multipleAnswerFields",index,"correct");
-        if (!eligible(item)) {
-            if (kind(item) == "numerical" && source.contains("tolerance") && !item.contains("tolerance"))
-                add("unparsedTolerance",index,"tolerance");
-            add(!aliases ? "unresolvedKey" : kind(item) == "numerical" ? "invalidNumber" :
+        if (warnings.aliases > 1) add("multipleAnswerFields",index,"correct");
+        if (warnings.duplicateOptionId) add("duplicateOptionId",index,"choices");
+        if (warnings.ambiguousAnswer) add("ambiguousAnswer",index,"correct");
+        if (warnings.invalidMarking) add("invalidMarking",index,"marking");
+        if (warnings.badTolerance) add("unparsedTolerance",index,"tolerance");
+        else if (!eligible(item) && !warnings.ambiguousAnswer)
+            add(!warnings.aliases ? "unresolvedKey" : kind(item) == "numerical" ? "invalidNumber" :
                 "invalidAnswer", index,"correct");
-        }
     }
 
     Json result(Json counts) const {
@@ -447,7 +445,8 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     size_t done = 0, available = 0;
     Json unresolved = Json::array();
     for (const auto &row : rows) {
-        auto projection = project_question(*row.original);
+        SourceWarnings warnings;
+        auto projection = project_question(*row.original, inspection ? &warnings : nullptr);
         auto inherited = Json::object();
         for (const auto &[field, value] : row.context->items()) {
             if (projection.at(field) == "" && value != "") {
@@ -466,7 +465,7 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
                 progress.report(++done,rows.size());
                 continue;
             }
-            inspection->check(done,*row.original,projection);
+            inspection->check(done,*row.original,projection,warnings);
         } else validate_question(projection);
         // Serialization also validates UTF-8 from CSV cells during preflight.
         auto payload = row.original->dump();
@@ -1179,7 +1178,11 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
     while (read.row()) {
         auto item = read.json(1), schedule = read.json(2);
         bool usable = eligible(item);
-        bool due = !schedule.is_null() && nonnegative_integer(schedule.at("due")) <= now;
+        if (!schedule.is_null() && (!schedule.contains("due") || !schedule.at("due").is_number_integer() ||
+                schedule.at("due") < 0 || (schedule.at("due").is_number_unsigned() &&
+                schedule.at("due").get<uint64_t>() > INT64_MAX)))
+            throw Failure(HASU_STORAGE,"invalid review schedule");
+        bool due = !schedule.is_null() && schedule.at("due").get<int64_t>() <= now;
         for (auto *bucket : {&total,&group(item)}) {
             ++bucket->active;
             bucket->available += usable;
@@ -1824,9 +1827,11 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "blueprint.allocate")
         return quotas(request);
     if (op == "exam.open") return open_exams(db, request, progress);
-    if (op == "exam.maximum" || op == "exam.maximumPreview")
+    if (op == "exam.maximum" || op == "exam.maximumPreview") {
+        require(!request.contains("excludeSeen") || request.contains("seed"), "excludeSeen requires a seed");
         return start(db,request.at("settings"),progress,op == "exam.maximumPreview",
                      request.contains("seed") ? &request : nullptr,true);
+    }
     if (op == "exam.draw" || op == "exam.drawPreview")
         return start(db, request.at("settings"), progress, op == "exam.drawPreview", &request);
     if (op == "exam.start" || op == "exam.preview")

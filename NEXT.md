@@ -14,3 +14,4 @@ Inspection initial tests passed Debug shared (JSON, CSV, JSONL, invalid rows, ca
 Bulk Debug shared integrity passed 1000 rows, stale apply/undo and final cancellation. Next opt-in maximum matching.
 Maximum matching passed 64 quota triples against 256 exhaustive assignments each, seeded and unseeded runs. Next classification evidence.
 Hierarchy passed Debug shared CTest 3/3, 10/11 versus 1/2 and reclassification. Historical harness passed e7278a1, 6ff12c5, 24ce484, d88ea14. Next extend P0 edge coverage and verify build matrix.
+Focused resolver and seed validation tests passed. Next clean build, packaging and sanitizer checks.

@@ -377,6 +377,10 @@ void diagnostics() {
     for (auto code : {"duplicateId","duplicateProjection","unsupportedType","invalidTolerance"})
         CHECK(result.dump().find(code) != std::string::npos);
     CHECK(result.dump().find("private") == std::string::npos && result.dump().find("secret") == std::string::npos);
+    auto warnings = inspect(R"({"prompt":"Q","options":[{"id":"a","text":"1"},{"id":"a","text":"2"}],
+        "answer":"a","solution":"2","max_marks":"bad"})").dump();
+    for (auto code : {"duplicateOptionId","multipleAnswerFields","ambiguousAnswer","invalidMarking"})
+        CHECK(warnings.find(code) != std::string::npos);
     Json many = Json::array();
     for (int i=0;i<200;++i) many.push_back({{"prompt","Q"}});
     auto capped = inspect(many.dump());
@@ -431,6 +435,7 @@ void maximum_matching() {
         bank.push_back({{"prompt",std::to_string(i)},{"type","fill"},{"answer","hidden"},
                         {"section",i<2?"A":"B"},{"topic",i%2?"Y":"X"}});
     call(db.get(),"question.import",bank.dump());
+    call(db.get(),"exam.maximumPreview",R"({"settings":{},"excludeSeen":true})",HASU_INVALID);
     for (int a=1;a<=4;++a) for (int b=0;b<=3;++b) for (int c=0;c<=3;++c) {
         Json groups = {{{"quota",a}},{{"quota",b},{"section","A"}},{{"quota",c},{"topic","X"}}};
         Json settings = {{"count",a+b+c},{"mode","manual"},{"groups",groups}};

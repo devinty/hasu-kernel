@@ -165,7 +165,7 @@ int index_of(const Json &value, const std::vector<Option> &options, bool indexed
     return !onlyText && !dictionary && value.is_number_integer() && numeric ? integer : -1;
 }
 
-Json choice_answers(const Json &source, const std::vector<Option> &options, bool dictionary) {
+Json choice_answers(const Json &source, const std::vector<Option> &options, bool dictionary, SourceWarnings *warnings) {
     const auto &indices = field(source, {"correctindices", "correctindexes", "answerindices", "correctindex",
                                          "answerindex", "correctoptionindex"});
     const auto &correct = field(source, {"correct"});
@@ -184,8 +184,10 @@ Json choice_answers(const Json &source, const std::vector<Option> &options, bool
         // A populated key is authoritative. Never fall through from an
         // invalid index or ambiguous label to another alias or option flag.
         const auto resolve = [&](const Json &part) {
-            return index_of(part, options, candidate == &indices || candidate == &correct,
+            int index = index_of(part, options, candidate == &indices || candidate == &correct,
                             dictionary, candidate == &answerText, candidate == &indices);
+            if (warnings && index == -2) warnings->ambiguousAnswer = true;
+            return index;
         };
         auto values = candidate->is_array() ? *candidate : Json::array({*candidate});
         std::vector<int> mapped;
@@ -353,7 +355,7 @@ std::string source_prompt(const Json &source) {
     return prompt;
 }
 
-Json project_question(const Json &source) {
+Json project_question(const Json &source, SourceWarnings *warnings) {
     auto prompt = source_prompt(source);
     if (prompt.empty()) return nullptr;
     auto item = project_context(source);
@@ -370,6 +372,11 @@ Json project_question(const Json &source) {
         if (type == "numerical" && std::string_view(name) == "tolerance" && !raw.is_null() &&
             !(raw.is_string() && trim(text(raw)).empty()) && !value.is_number())
             invalidTolerance = true;
+        if (warnings && !raw.is_null() && !(raw.is_string() && trim(text(raw)).empty())) {
+            if (std::string_view(name) == "tolerance") warnings->badTolerance = invalidTolerance;
+            else if (!value.is_number() || value < 0 || (std::string_view(name) == "maxmarks" && value == 0))
+                warnings->invalidMarking = true;
+        }
         if (value.is_number()) {
             auto output = std::string_view(name) == "maxmarks" ? "maxMarks"
                         : std::string_view(name) == "negativemark" ? "negativeMark" : "tolerance";
@@ -389,20 +396,37 @@ Json project_question(const Json &source) {
                 item["choices"].push_back(options.back().text);
             }
         }
+        if (warnings) {
+            std::set<std::string> identifiers;
+            for (const auto &option : options) {
+                auto id = trim(option.id);
+                if (!id.empty() && !identifiers.insert(id).second) warnings->duplicateOptionId = true;
+            }
+        }
         auto answerSource = source;
         for (auto it = answerSource.begin(); it != answerSource.end(); ++it) {
             static const std::set<std::string> answerFields{
                 "correctindices", "correctindexes", "answerindices", "correctindex", "answerindex", "correctoptionindex",
                 "correct", "correctanswers", "correctanswer", "answer", "key", "correctoption", "solution",
                 "correctanswertext", "correctanswertexts"};
-            if (answerFields.contains(field_name(it.key())) && it->is_string()) {
+            if (!answerFields.contains(field_name(it.key()))) continue;
+            if (warnings && !it->is_null() && !(it->is_string() && trim(text(*it)).empty()))
+                ++warnings->aliases;
+            if (it->is_string()) {
                 auto decoded = structured(*it);
                 if (decoded.is_array() || decoded.is_boolean())
                     *it = decoded;
             }
         }
-        item["correct"] = choice_answers(answerSource, options, raw.is_object());
+        item["correct"] = choice_answers(answerSource, options, raw.is_object(), warnings);
     } else {
+        if (warnings) {
+            for (auto name : {"correct","answer","correctanswer","solution"}) {
+                const auto &candidate = field(source,{name});
+                if (!candidate.is_null() && !(candidate.is_string() && trim(text(candidate)).empty()))
+                    ++warnings->aliases;
+            }
+        }
         auto raw = field(source, {"correct", "answer", "correctanswer", "solution"});
         auto decoded = structured(raw);
         if (decoded.is_array())
