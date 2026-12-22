@@ -706,9 +706,19 @@ void check_lengths(const Json &result, const Json &responses, const Json &rows) 
 
 Json save_session(sqlite3 *db, const Json &selected, const Json &ids, const Json &marking,
                   const Json &savedSettings, const Json &view) {
+    // Schema 4 writers archive payloads on every mutation. Reference the
+    // exact source revision rather than copying unbounded explanations.
+    Statement revision(db,"SELECT revision FROM question WHERE id=?");
+    Json versions=Json::array();
+    for (const auto &row : ids) {
+        revision.bind(1,nonnegative_integer(row));
+        if (!revision.row()) throw Failure(HASU_STORAGE,"missing question at start");
+        versions.push_back(revision.integer(0));
+        revision.reset();
+    }
     Statement save(db, "INSERT INTO session(snapshot) VALUES(?)");
     save.bind(1, Json{{"items", selected}, {"rows", ids}, {"marking", marking},
-                      {"settings", savedSettings}}.dump());
+                      {"settings", savedSettings},{"sourceRevisions",std::move(versions)}}.dump());
     save.row();
     return {{"session", sqlite3_last_insert_rowid(db)}, {"questions", view}};
 }
@@ -1708,12 +1718,14 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "learning.recommend") return planning(workspace,request,progress,true);
     if (op == "learning.plan") return planning(workspace,request,progress,false);
     if (op == "exam.startPlan") return start_plan(workspace,request,progress);
+    if (op == "exam.scoring") return scoring(db,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"exam.scoring",1},
                               {"exam.startPlan",1},
                               {"learning.plan",1},
                               {"learning.recommend",1},

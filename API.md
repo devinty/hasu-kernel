@@ -460,3 +460,19 @@ coverage flags apply. percent defaults to 70 (0–100), compared strictly
 against first or latest correct over graded, and graded over available.
 Repeated errors means at least two failures. Pass the suggested plan
 to learning.plan. These operations make no writes or scientific claims.
+
+## Results
+
+exam.scoring takes session. Missing sessions return NOT_FOUND and open
+sessions conflict. This read-only operation returns the original result.
+It replays the stored snapshot, responses and marking and verifies every
+aggregate field before providing single-item contributions. When replay
+does not reconcile, basis is unavailable and items is null. Verified
+replay identifies consistency with this scoring policy, without asserting
+historical algorithm provenance. A partial rule deduction is the raw
+extra-choice penalty before the zero floor. Percent divides stored points
+by maximum, accuracy divides correct by correct plus wrong. Undefined
+ratios are null. Older snapshots without sourceRevisions report
+unknownRevision. New snapshots identify the exact question revision.
+An explanation string is read from that version in the live row or archive.
+A missing string is absent. Current edits never supply historical text.

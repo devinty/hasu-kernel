@@ -190,5 +190,30 @@ class Contract(unittest.TestCase):
         self.fails(6,"exam.startPlan",**chosen)
 
 
+    def test_scoring(self):
+        bank=[dict(prompt="P",choices=["A","B","C"],correct=[0,2],maxMarks=4,explanation="private"),
+              dict(prompt="N",type="numerical",answer=0,tolerance=0,negativeMark=1),
+              dict(prompt="D",type="descriptive")]
+        self.call("question.import",questions=bank)
+        marking=dict(profileScoring=True,partial=True,selectionPenalty=0.5)
+        opened=self.call("exam.practice",rows=[1,2,3],marking=marking)
+        self.assertNotIn("private",str(opened))
+        self.fails(6,"exam.scoring",session=1)
+        self.call("question.patch",row=1,revision=1,fields=dict(explanation="changed",correct=2))
+        self.call("question.delete",row=1,revision=2)
+        self.assertNotIn("private",str(self.call("exam.resume",session=1)))
+        result=self.call("exam.complete",session=1,responses=[dict(selection=x) for x in ([0,1],["1"],["essay"])])
+        explanation=self.call("exam.scoring",session=1)
+        self.assertEqual(explanation["result"],result)
+        self.assertEqual([i["earned"] for i in explanation["items"]],[1.5,-1,0])
+        self.assertEqual(explanation["items"][0]["explanation"],"private")
+        self.assertEqual(explanation["items"][0]["deduction"],0.5)
+        self.assertEqual(explanation["scorePercent"],10)
+        self.assertEqual(sum(i["earned"] for i in explanation["items"]),result["points"])
+        self.call("exam.practice",rows=[3])
+        self.call("exam.complete",session=2,responses=[{}])
+        self.assertIsNone(self.call("exam.scoring",session=2)["scorePercent"])
+
+
 if __name__ == "__main__":
     unittest.main()
