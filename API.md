@@ -203,7 +203,7 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1,"exam.maximum":1,"exam.maximumPreview":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
@@ -294,3 +294,34 @@ Preview item budget is 8 MiB. Invalid shapes return INVALID. Missing,
 stale or incompatible rows yield preview conflict codes and abort writes
 with CONFLICT. Progress runs before work and after each row. Cancellation
 through the final row rolls back the entire transaction.
+
+### Maximum feasible allocation
+
+`exam.maximumPreview` and `exam.maximum` take the same request.
+For example, on two eligible fill rows with prompts P and Q, in
+sections A and B respectively, send
+
+```json
+{"settings":{"count":2,"mode":"manual","groups":[{"quota":1},{"section":"A","quota":1}]}}
+```
+
+Preview then start responses
+
+```json
+{"requested":2,"maximum":2,"shortfall":0,"available":true,"overlap":1,"groups":[{"requested":1,"filled":1,"pool":2},{"requested":1,"filled":1,"pool":1}]}
+```
+```json
+{"session":1,"questions":[{"prompt":"Q","type":"fill","choices":[],"multiple":false,"scenario":"","exam":"","section":"B","topic":""},{"prompt":"P","type":"fill","choices":[],"multiple":false,"scenario":"","exam":"","section":"A","topic":""}]}
+```
+
+Policy maximum-v1 applies exam.start settings except adaptive ordering.
+Optional top-level seed (0 through INT64_MAX) enables the exam.draw
+permutation and optional excludeSeen. Otherwise candidates follow row
+order. Group filters match section and topic under global settings.
+Pools include zero-quota group matches. Overlap counts rows matching
+multiple groups. Dinic traversal uses group input order and candidate
+order, with output grouped in that order. No cost optimization.
+Limits are 128 groups, 200000 matching rows and 1000000 memberships
+(INVALID). Discovery and matching are cancellable. Preview reserves
+nothing. Start solves again and returns CONFLICT on insufficiency.
+Legacy greedy calls remain unchanged.

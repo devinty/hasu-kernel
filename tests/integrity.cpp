@@ -1,3 +1,4 @@
+#include <set>
 #include "support.hpp"
 #include <atomic>
 #include <barrier>
@@ -423,6 +424,51 @@ void bulk_edits() {
     unchanged();
 }
 
+void maximum_matching() {
+    auto db = open(":memory:");
+    Json bank = Json::array();
+    for (int i=0;i<4;++i)
+        bank.push_back({{"prompt",std::to_string(i)},{"type","fill"},{"answer","hidden"},
+                        {"section",i<2?"A":"B"},{"topic",i%2?"Y":"X"}});
+    call(db.get(),"question.import",bank.dump());
+    for (int a=1;a<=4;++a) for (int b=0;b<=3;++b) for (int c=0;c<=3;++c) {
+        Json groups = {{{"quota",a}},{{"quota",b},{"section","A"}},{{"quota",c},{"topic","X"}}};
+        Json settings = {{"count",a+b+c},{"mode","manual"},{"groups",groups}};
+        if (a==2 && b==2 && !c) CHECK(!call(db.get(),"exam.preview",settings.dump()).at("available"));
+        Json input = {{"settings",settings}};
+        int best = 0;
+        // Two bits per row encode unused, unrestricted, A or X.
+        for (int mask=0;mask<256;++mask) {
+            int n[4] = {};
+            bool valid = true;
+            for (int i=0;i<4;++i) {
+                int g = (mask >> (2*i)) & 3;
+                if ((g==2 && i>=2) || (g==3 && i%2)) valid = false;
+                ++n[g];
+            }
+            if (valid && n[1]<=a && n[2]<=b && n[3]<=c) best = std::max(best,4-n[0]);
+        }
+        auto report = call(db.get(),"exam.maximumPreview",input.dump());
+        CHECK(report.at("maximum") == best && report.at("shortfall") == a+b+c-best);
+        if (best < a+b+c) {
+            call(db.get(),"exam.maximum",input.dump(),HASU_CONFLICT);
+            continue;
+        }
+        for (int pass=0;pass<2;++pass) {
+            if (pass) input["seed"] = 123;
+            auto questions = call(db.get(),"exam.maximum",input.dump()).at("questions");
+            CHECK(questions == call(db.get(),"exam.maximum",input.dump()).at("questions"));
+            CHECK(questions.dump().find("hidden") == std::string::npos);
+            std::set<std::string> used;
+            for (int i=0;i<best;++i) {
+                CHECK(used.insert(questions.at(i).at("prompt").get<std::string>()).second);
+                if (i>=a && i<a+b) CHECK(questions.at(i).at("section")=="A");
+                if (i>=a+b) CHECK(questions.at(i).at("topic")=="X");
+            }
+        }
+    }
+}
+
 void discovery() {
     auto db = open(":memory:");
     auto caps = call(db.get(), "kernel.capabilities", "{}");
@@ -436,6 +482,7 @@ void discovery() {
 
 int main() try {
     discovery();
+    maximum_matching();
     bulk_edits();
     diagnostics();
     summaries();

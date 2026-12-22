@@ -57,6 +57,8 @@ Json key(const Json &question);
 bool eligible(const Json &question);
 Json validate_response(const Json &item, const Json &response);
 Json score(const Json &questions, const Json &responses, const Json &marking);
+std::vector<std::vector<int64_t>> match_groups(const Json &counts,
+        const std::vector<std::vector<int64_t>> &pools, const Progress &progress);
 Json quotas(const Json &request);
 Json schedule(const Json &request);
 }

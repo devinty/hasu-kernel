@@ -793,7 +793,7 @@ void draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Visit
 }
 
 Json start(sqlite3 *db, const Json &request, const Progress &progress, bool preview,
-           const Json *draw = nullptr) {
+           const Json *draw = nullptr, bool optimal = false) {
     Json settings = request;
     if (request.contains("profile")) {
         Statement read(db, "SELECT payload FROM profile WHERE id=?");
@@ -821,6 +821,57 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
     const bool adaptive = settings.value("adaptive", false);
     auto groups = settings.value("groups", Json::array({Json::object()}));
     auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
+    if (optimal) {
+        require(!adaptive && groups.size() <= 128, "invalid maximum matching settings");
+        std::vector<std::vector<int64_t>> pools(groups.size());
+        size_t edges = 0, overlap = 0, candidates = 0;
+        auto collect = [&](int64_t id, Json item) {
+            if (!accept(item)) return false;
+            size_t before = edges;
+            for (size_t g=0; g<groups.size(); ++g) {
+                const auto &filter = groups.at(g);
+                if (matches(item,filter,"section") && matches(item,filter,"topic")) {
+                    require(++edges <= 1000000, "matching edge limit");
+                    pools[g].push_back(id);
+                }
+            }
+            if (edges > before) require(++candidates <= 200000, "matching candidate limit");
+            if (edges > before+1) ++overlap;
+            return false;
+        };
+        if (draw) draw_rows(db,*draw,progress,collect);
+        else scan_bank(db,progress,true,collect);
+        auto assignment = match_groups(counts,pools,progress);
+        Json summary = Json::array(), selected = Json::array(), ids = Json::array(), view = Json::array();
+        int filled = 0;
+        for (size_t g=0; g<groups.size(); ++g) {
+            filled += static_cast<int>(assignment[g].size());
+            summary.push_back({{"requested",counts.at(g)},{"filled",assignment[g].size()},
+                               {"pool",pools[g].size()}});
+        }
+        if (preview) return {{"requested",count},{"maximum",filled},{"shortfall",count-filled},
+                             {"available",filled == count},{"overlap",overlap},{"groups",summary}};
+        if (filled != count) throw Failure(HASU_CONFLICT,"infeasible quotas");
+        Statement read(db,"SELECT projection FROM question WHERE id=?");
+        for (const auto &group : assignment) {
+            for (auto id : group) {
+                read.bind(1,id);
+                if (!read.row()) throw Failure(HASU_STORAGE,"missing assigned question");
+                auto item = read.json(0);
+                view.push_back(public_question(item));
+                ids.push_back(id);
+                selected.push_back(std::move(item));
+                read.reset();
+                progress.report(ids.size(),count);
+            }
+        }
+        savedSettings = {{"policy","maximum-v1"},{"settings",savedSettings}};
+        if (draw) {
+            savedSettings["seed"] = draw->at("seed");
+            savedSettings["excludeSeen"] = draw->value("excludeSeen",false);
+        }
+        return save_session(db,selected,ids,settings.value("marking",Json::object()),savedSettings,view);
+    }
     struct Candidate { int64_t id; Json item; };
     struct Group {
         int requested, filled;
@@ -1598,10 +1649,11 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
-                              {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1}}},
+                              {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
+                              {"exam.maximum",1},{"exam.maximumPreview",1}}},
                 {"formats", {"json","jsonl","csv"}},
                 {"types", {"choice","truefalse","fill","numerical","descriptive"}},
-                {"selection", {"greedy","adaptive","seeded"}},
+                {"selection", {"greedy","adaptive","seeded","maximum-v1"}},
                 {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
                 {"optional", {{"streamingImport",false}}}};
     }
@@ -1674,6 +1726,9 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "blueprint.allocate")
         return quotas(request);
     if (op == "exam.open") return open_exams(db, request, progress);
+    if (op == "exam.maximum" || op == "exam.maximumPreview")
+        return start(db,request.at("settings"),progress,op == "exam.maximumPreview",
+                     request.contains("seed") ? &request : nullptr,true);
     if (op == "exam.draw" || op == "exam.drawPreview")
         return start(db, request.at("settings"), progress, op == "exam.drawPreview", &request);
     if (op == "exam.start" || op == "exam.preview")
@@ -1833,7 +1888,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
                            op == "question.import" || op == "profile.save" || op == "exam.start" ||
-                           op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
+                           op == "exam.maximum" || op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
         Output buffer(nullptr, &std::free);
