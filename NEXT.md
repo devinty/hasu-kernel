@@ -40,3 +40,4 @@ scoring explanations, deep health, wider process interruption/backup
 tests, native platform runs and the separately gated schema designs.
 No release or frontend adoption is implied.
 Follow-up: ordinal diagnostic paths, mixed invalid records, context warnings, inspection guards, cursor/graph/bulk/window edge tests passed (tests/advanced.py).
+Shared internal storage helpers extracted for upcoming query, practice and health modules. Debug shared suite 3/3 plus four ABI tests passed.
