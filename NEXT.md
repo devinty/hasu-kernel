@@ -44,3 +44,4 @@ Shared internal storage helpers extracted for upcoming query, practice and healt
 Exact source, delivered, ID and conflict groups plus retrospective duplicate-aware evidence passed six focused ABI tests. Next query and practice.
 Advanced query passed all six orderings and compound predicates in tests/advanced.py. Next practice planning and guarded review.
 Review read/rate and study.edit/summary passed nine ABI tests including stale cross-handle writes, cancellation, restart and hidden members.
+Local recommendations and planning with guarded start passed ten advanced tests. Next scoring, snapshot provenance, health and analytics.

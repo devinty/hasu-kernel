@@ -160,5 +160,35 @@ class Contract(unittest.TestCase):
         self.assertEqual(final["rows"],[3,2,1])
 
 
+    def test_planning(self):
+        bank = [dict(prompt=str(i),type="fill",answer="x",section=str(i%2)) for i in range(6)]
+        self.call("question.import",questions=bank+[bank[-1],dict(prompt="missing")])
+        self.call("exam.practice",rows=[1,2,3])
+        self.call("exam.complete",session=1,responses=[dict(selection=["y"],confidence="Certain"),{},dict(selection=["x"])])
+        self.call("review.record",row=2,now=0,rating="Again")
+        def plan(**kw):
+            return self.call("learning.plan",now=600000,**kw)
+        for policy,ids in dict(unseen=[4,5,6,7],ungraded=[2,4,5,6,7],incorrect=[1],
+                               blank=[2],due=[2],confidentWrong=[1],firstWrong=[1],latestWrong=[1]).items():
+            self.assertEqual(sorted(plan(policy=policy)["rows"]),ids)
+        self.assertEqual(len(plan(policy="balanced",identity="delivered")["rows"]),6)
+        daily=plan(limit=5,maxNew=1,dueBudget=1,weakBudget=1)
+        self.assertEqual(daily["rows"][:2],[2,1])
+        self.assertEqual(daily["shortfall"],2)
+        self.assertEqual(sum(daily["counts"].values()),3)
+        self.assertEqual(plan(maxNew=0,dueBudget=0,weakBudget=0)["rows"],[])
+        suggestions=self.call("learning.recommend",now=600000,limit=2)
+        first=suggestions["suggestions"][0]
+        self.assertIn("insufficientEvidence",first["reasons"])
+        self.assertIn("confidentWrong",first["reasons"])
+        self.assertNotIn("lowFirst",first["reasons"])
+        self.assertEqual(self.call("exam.open")["sessions"],[])
+        self.assertEqual(self.call("review.read",row=2)["schedule"]["due"],600000)
+        chosen=self.call("learning.plan",**first["plan"])
+        opened=self.call("exam.startPlan",**chosen)
+        self.assertEqual([q["prompt"] for q in opened["questions"]],[str(i-1) for i in chosen["rows"]])
+        self.fails(6,"exam.startPlan",**chosen)
+
+
 if __name__ == "__main__":
     unittest.main()

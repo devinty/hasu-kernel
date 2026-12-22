@@ -426,3 +426,37 @@ questions. Duplicate rows and results over 10000 members are invalid.
 Returns the updated study.read shape. study.summary requires id and now.
 Available means active and eligible. Due and evidence counts cover active
 members. Lists identify missing, hidden and unresolved members by row.
+
+## Local planning
+
+learning.plan requires now (UTC ms). Optional limit is 1–10000 (default
+20). Exam, section and topic string filters (lowercase keys), study and
+exclude (up to 1000 complete [exam,section,topic] paths) select eligible
+active rows. Up to 500000 candidates. identity defaults to row, or use
+delivered to suppress equivalent rows after ranking. Evidence remains
+per row. The default daily policy selects due rows by due time then ID,
+latest mistakes and unseen items, with no other backfill. dueBudget and
+weakBudget apply to daily. maxNew limits unseen rows in all policies.
+Each defaults to limit and accepts 0–10000. Rows already due cannot bypass
+their budget in daily. Shortfall is unused total capacity.
+
+Other policy values are incorrect (ever wrong), blank (ever blank),
+unseen, ungraded, firstWrong, latestWrong, confidentWrong, due,
+lowEvidence (path with fewer than minimum graded rows), balanced and
+adaptive-v2. A completed blank or pending item counts as presented.
+Rank by latest Certain mistake, latest mistake, due, unseen, descending
+failure count, oldest last presentation, then ID. Interleave one row
+per current path each round. For adaptive-v2, when total presentations
+among candidates modulo three equals two, unseen takes precedence.
+For exact order use exam.practice. Pass a nonempty plan to exam.startPlan
+on the same handle. It checks token, ordered IDs and generation, then
+revalidates eligibility and optional marking. Refresh after conflicts.
+
+learning.recommend uses the same scope, now and limit with row identity.
+Returns up to 1000 suggestions in path order plus total. Reasons are
+explicit product rules. minimum defaults to 5 unique graded rows
+(1–10000). Below that only insufficientEvidence and factual counts or
+coverage flags apply. percent defaults to 70 (0–100), compared strictly
+against first or latest correct over graded, and graded over available.
+Repeated errors means at least two failures. Pass the suggested plan
+to learning.plan. These operations make no writes or scientific claims.
