@@ -86,6 +86,23 @@ void stress_imports(const std::string &path, int size) {
         auto tail = call(db.get(), "question.page", Json{{"after",size-2},{"limit",1},{"type","fill"}}.dump());
         CHECK(tail.at("next") == size-1);
         call(db.get(), "question.export", "{}", HASU_CANCELLED, cancel_last);
+        if (size >= 10000 && format == "array") {
+            Json rows = Json::array();
+            for (int i = 10000; i > 0; --i) rows.push_back(i);
+            Json set = {{"id","large"},{"rows",rows}};
+            call(db.get(), "study.create", set.dump());
+            CHECK(call(db.get(), "study.get", R"({"id":"large"})") == set);
+            rows.push_back(10001);
+            call(db.get(), "study.save", Json{{"id","large"},{"rows",rows}}.dump(), HASU_INVALID);
+            CHECK(call(db.get(), "study.get", R"({"id":"large"})") == set);
+            auto interrupt = [](void *context, uint64_t, uint64_t) -> int32_t {
+                return ++*static_cast<int *>(context) == 2;
+            };
+            int calls = 0;
+            char *output = nullptr;
+            CHECK(hasu_call(db.get(), "question.browse", R"({"search":"no match"})", interrupt, &calls,
+                            &output, nullptr) == HASU_CANCELLED && !output);
+        }
         const auto bank = call(db.get(), "question.export", "{}");
         CHECK(bank.at("questions").size() == static_cast<size_t>(size));
         auto copy = open(":memory:");
@@ -416,6 +433,66 @@ void resume_exam(const std::string &path) {
     std::filesystem::remove(path);
 }
 
+void browse_sets(const std::string &path) {
+    auto handle = open(path);
+    auto db = handle.get();
+    auto peer = open(path);
+    call(db, "question.import", R"({"exam":"Study","section":"Inherited","questions":[
+       {"id":1,"uid":"u","prompt":"Straße%_!","choices":{"Z":"Ångström","A":"Other"},"answer":"Z","opaque":[false,4]},
+       {"prompt":"STRASSE%_!","topic":"A","type":"fill","answer":"ok","explanation":"日本語 ÉCHO"},
+       {"prompt":"StraßeXX","topic":"B","type":"essay"}]})");
+    Json filter = {{"section","Inherited"},{"exam","Study"},{"search","strasse%_!"},{"limit",1}};
+    auto first = call(db, "question.browse", filter.dump());
+    CHECK(first.at("next") == 1 && first["items"][0]["row"] == 1);
+    filter["after"] = first["next"];
+    call(db, "question.browse", filter.dump(), HASU_INVALID);
+    filter["token"] = first["token"];
+    CHECK(call(db, "question.browse", filter.dump())["items"][0]["row"] == 2);
+    call(peer.get(), "question.browse", filter.dump(), HASU_CONFLICT);
+    CHECK(call(db, "question.browse", R"({"scope":"all","search":"ÅNG"})")["items"][0]["row"] == 1);
+    CHECK(call(db, "question.browse", R"({"scope":"all","search":"écho","contains":true})")["items"][0]["row"] == 2);
+    CHECK(call(db, "question.browse", R"({"topic":"B","type":"choice"})").at("items").empty());
+    CHECK(call(db, "question.browse", "{}").at("items").size() == 3);
+    auto facets = call(db, "question.facets", R"({"by":"topic","limit":1})");
+    CHECK(facets["next"] == "" && facets["items"][0]["count"] == 1);
+    auto more = Json{{"by","topic"},{"after",""},{"token",facets.at("token")}};
+    CHECK(call(db, "question.facets", more.dump()).at("items").size() == 2);
+    call(db, "question.facets", R"({"by":"xyz"})", HASU_INVALID);
+    call(db, "question.facets", R"({"by":"topic"})", HASU_CANCELLED, cancel);
+    auto patch = R"({"row":1,"revision":1,"fields":{"prompt":"Patched"}})";
+    call(peer.get(), "question.patch", patch);
+    call(db, "question.browse", filter.dump(), HASU_CONFLICT);
+    call(db, "question.patch", patch, HASU_CONFLICT);
+    call(db, "question.patch", R"({"row":1,"revision":2,"fields":{"uid":"lost"}})", HASU_INVALID);
+    auto current = call(db, "question.browse", R"({"search":"patched"})").at("items").at(0);
+    CHECK(current["context"]["section"] == "Inherited" && current["question"]["opaque"][1] == 4);
+    auto exam = call(db, "exam.practice", R"({"rows":[1]})");
+    CHECK(exam["questions"][0]["choices"] == Json::array({"Ångström","Other"}));
+    const auto empty = R"({"id":"plan","rows":[]})";
+    call(db, "study.create", empty);
+    call(db, "study.create", empty, HASU_CONFLICT);
+    auto draft = call(db, "study.read", empty);
+    CHECK(draft["rows"].empty());
+    draft["rows"] = {3,1};
+    auto stale = call(peer.get(), "study.read", empty);
+    call(db, "study.replace", draft.dump());
+    call(db, "study.replace", draft.dump(), HASU_CONFLICT);
+    call(peer.get(), "study.remove", stale.dump(), HASU_CONFLICT);
+    CHECK(call(db, "study.read", empty).at("rows") == Json::array({3,1}));
+    auto before = call(db, "question.facets", R"({"study":"plan","by":"section"})");
+    CHECK(before["items"][0]["count"] == 2);
+    call(db, "question.delete", R"({"row":3,"revision":1})");
+    call(db, "question.facets", Json{{"by","section"},{"token",before["token"]}}.dump(), HASU_CONFLICT);
+    CHECK(call(db, "question.facets", R"({"study":"plan","deleted":true,"by":"topic"})")["items"][0]["label"] == "B");
+    auto remove = call(db, "study.read", empty);
+    call(db, "study.remove", remove.dump());
+    call(db, "study.read", empty, HASU_NOT_FOUND);
+    CHECK(call(db, "question.page", "{}").at("items").size() == 2);
+    peer.reset();
+    handle.reset();
+    std::filesystem::remove(path);
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -526,6 +603,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    browse_sets(path);
     resume_exam(path);
     protection(path);
     workflows(path);

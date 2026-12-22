@@ -79,3 +79,47 @@ JSON parsing, lock waits or final serialization.
   Existing exam.complete still accepts explicit responses and bypasses
   checkpoint protection. Use one submission protocol per exam. No schema
   change is needed. The snapshot retains its last draft after submission.
+
+## Bank and study-set concurrency
+
+Use one long-lived handle. Tokens are opaque strings scoped to that handle.
+They combine a connection nonce, SQLite data_version and total_changes.
+Any intervening workspace write can invalidate a token, including unrelated
+writes or some rolled-back changes. Tokens are concurrency checks, never
+authorization. On HASU_CONFLICT refresh, reconcile changes and explicitly
+save again. Never retry stale input automatically. Reset filters by dropping
+both after and token. A new handle always starts a new read.
+
+- `question.browse` accepts question.page filters. Example
+  `{"search":"straße","contains":true,"scope":"all","limit":25}` →
+  `{"items":[],"next":null,"token":"T"}`. Items match question.page.
+  Supply the returned token with every after cursor. Keep filters constant.
+  Missing required token is invalid. The default scope is prompt. All adds
+  individual projected choice texts and the original string explanation field.
+  Prefix is default. ICU default full case folding handles Straße/STRASSE.
+  No normalization, accent stripping, locale rules or wildcard expansion.
+  This scans candidates. For indexed ASCII prefix matching keep question.page.
+- `question.facets` uses the same filters and token protocol plus by equal
+  to exam, section, topic or type. `{"by":"topic","section":"A","limit":1}`
+  → `{"items":[{"label":"","count":2}],"next":"","token":"T"}`.
+  Counts include all specified filters. Omit the selected dimension's filter
+  to see alternatives. Labels sort by SQLite BINARY order. Pass next as
+  exclusive string after, including empty string. Only null means done.
+  Both operations use limits 1–1000, default 100. Progress includes (0,0)
+  scan polls and emitted item counts with unknown total. Cancel either.
+- `question.patch` with `{"row":7,"revision":2,"fields":{"prompt":"Edited"}}`
+  → `{"row":7,"revision":3}`. Replace named top-level values in place.
+  Omitted fields survive, including dictionary order and unknown metadata.
+  Null is literal. Nested objects are replaced as units. Preserve source
+  aliases. Same revision, id/uid protection, cancellation, undo and validation
+  as question.revise. Deleted rows conflict. No partial bulk write protocol.
+- `study.create` with `{"id":"Plan","rows":[]}` → `{"id":"Plan","count":0}`.
+  Existing ID conflicts. `study.read` with `{"id":"Plan"}` →
+  `{"id":"Plan","rows":[],"token":"S"}`. `study.replace` with
+  `{"id":"Plan","rows":[3,1],"token":"S"}` → `{"id":"Plan","count":2}`.
+  Read again for a fresh token. `study.remove` with `{"id":"Plan","token":"S2"}`
+  → `{"id":"Plan"}`. Tokens also bind the set ID. Creation and replacement
+  report and can cancel per member. Read and removal have no callbacks.
+  Legacy study.save/delete remain unconditional. Use these guarded operations
+  for all editors. A bookmark list is an ordinary set. Profile settings,
+  ordered memberships, open snapshots and completed results remain separate.
