@@ -1,19 +1,41 @@
 # Development checkpoint
 
 Base 174baefca2575b227e4f21eaeb7bbce4a3f4ce3f incorporates 9444102.
-Keep ABI 1, schema 4, existing read tokens, source records and immutable snapshots.
-Baseline Release shared CTest passed 3/3. Mixed 100k start 3.394 ms.
-Current limitations include greedy overlap starvation, full payload browsing
-and no filter binding on legacy browse tokens. Preserve legacy behavior.
-Sequence after discovery is summary/detail, diagnostics, atomic edits,
-optimal allocation, hierarchical evidence and compatibility tests.
-Full matrix and later priorities remain open.
-Discovery passed Debug shared kernel_integrity. Next implement projection-only pages.
-Debug shared integrity passed compact pagination, changed filter/position, stale revision, UTF-8 and hidden detail. Next inspect imports.
-Inspection initial tests passed Debug shared (JSON, CSV, JSONL, invalid rows, cap, privacy). Remaining gaps include alias, marking and context diagnostics. Next atomic edits.
-Bulk Debug shared integrity passed 1000 rows, stale apply/undo and final cancellation. Next opt-in maximum matching.
-Maximum matching passed 64 quota triples against 256 exhaustive assignments each, seeded and unseeded runs. Next classification evidence.
-Hierarchy passed Debug shared CTest 3/3, 10/11 versus 1/2 and reclassification. Historical harness passed e7278a1, 6ff12c5, 24ce484, d88ea14. Next extend P0 edge coverage and verify build matrix.
-Focused resolver and seed validation tests passed. Next clean build, packaging and sanitizer checks.
-Installed external C workflow passed Release shared and Debug static. Extended tests/interop.py passed historical binaries, old completion after new maximum allocation, rollback on process exit and competing bulk writers. Continue final matrix.
-Four builds, packaged C, stress, tests-disabled, ASan/UBSan/float-cast-overflow/LSan and 6000 mutations passed. Next TSan and mixed measurements.
+The complete production source was tested at f87092a497809ac6cff30583a81f962af287f4d4.
+Later commits extend tests, measurements and documentation. ABI 1, schema
+4, 0.1.0-alpha.1, MIT license and dependency pins are unchanged.
+
+## Verified scope
+
+- Discovery, projection-only summary pages with query-bound continuation
+  and full authoring detail. Legacy browse tokens still bind only generation.
+- Initial bounded raw inspection, including option ambiguity, marking,
+  duplicate projections and warning truncation. No workspace writes.
+- Explicit atomic patch/delete/restore and inverse edits. Tests cover
+  1000 rows, stale apply/undo, final cancellation, process exit before
+  commit and competing writers. No persisted batch identity.
+- Greedy starvation reproduced and preserved for compatibility. Opt-in
+  maximum matching passed 64 quota triples × 256 exhaustive assignments.
+- Snapshot-path evidence separates repeated accuracy (10/11) from latest
+  unique accuracy (1/2) and survives topic moves.
+- Four clean Linux builds, installed C consumers, historical interop,
+  separate sanitizer suites and 6000 bounded mutations passed. See
+  VERIFICATION.md and BENCHMARKS.md for scope and reproduction.
+
+## Next work
+
+Run the Debug shared integrity target and extend diagnostics() in
+tests/integrity.cpp with malformed inherited labels and mixed missing
+prompts. Improve collection discovery in src/api.cpp and source checks
+in src/import.cpp so recoverable records have precise paths and stable
+error codes. Preserve atomic legacy import and safe syntax termination.
+Measure peak allocations for adversarial documents and bound inspection
+independently of input byte length. Add bulk no-op, classification alias,
+cross-handle cursor and graph limit tests. Validate window edges, due,
+blank and pending evidence and broader snapshot compatibility.
+
+Still open are the advanced filtering and sorting policies, delivered
+duplicate groups, recommendations, practice planning, review protection,
+scoring explanations, deep health, wider process interruption/backup
+tests, native platform runs and the separately gated schema designs.
+No release or frontend adoption is implied.

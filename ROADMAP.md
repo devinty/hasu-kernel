@@ -64,3 +64,14 @@ job results. Never write the workspace from a frontend.
   supported target platforms and compatibility with authorized legacy files.
   Synthetic fixtures do not establish portability or resilience to every
   source of corruption. Keep full cross-version interchange separate.
+
+## After the schema 4 development checkpoint
+
+Complete import context and record-location diagnostics, profile and
+bound large inspections, and expand bulk conflict and rollback coverage.
+Review the compact cursor and maximum policy contracts with consumers.
+Measure long histories and dense overlap before adding any stored index.
+Then address advanced filters, exact duplicate and conflicting-key groups,
+grouped evidence, transparent practice recommendations, guarded reviews,
+planning, scoring explanations and semantic health checks. Manual grading,
+smart sets and persisted timing still need independent schema designs.

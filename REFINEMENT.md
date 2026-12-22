@@ -237,3 +237,27 @@ threading, buffer ownership and tokens are unchanged. No schema change or
 eligibility cache. This filter parses candidate projections and may scan
 many rows. Older builds ignore the unknown field. Gate use on a verified
 commit. Legacy question.page has no eligibility filter.
+
+## Optional schema 4 workflow
+
+1. Inspect the workspace and make a snapshot backup in a trusted private
+   directory before testing. Keep the original closed when restoring.
+   Existing schema 4 needs no migration. Follow the earlier migration
+   procedure for schemas 1–3. Check kernel.capabilities with {} after
+   opening a handle. On NOT_FOUND retain the legacy integration.
+2. Use question.inspectImport on raw source. Surface errors before import.
+   After import, request question.summaries and fetch question.detail
+   on demand. Use existing question.facets for counts. Keep cursors on
+   the same handle and discard them on mutation. Prepare bulk edits from
+   explicit row revisions and preserve the returned undo object locally.
+3. Keep study.create/read/replace for ordered memberships. Use
+   exam.maximumPreview and exam.maximum with the same settings for
+   overlapping quotas. Preview never reserves rows. Refresh on CONFLICT.
+4. Resume and checkpoint by draft revision, then finish the saved draft.
+   Keep authoring detail and inspection separate from learner views.
+   Review via exam.review. No new historical explanations are inferred.
+5. Use learning.hierarchy for first and latest unique accuracy alongside
+   response accuracy. Continue review.workload, review.due and explicit
+   review.record. The latter is still unguarded. Test two windows editing
+   one bank, a stale draft, a cancelled bulk edit and a restored copy
+   before adopting a new pin. No Desktop pin change is included.

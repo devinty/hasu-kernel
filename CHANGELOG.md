@@ -2,6 +2,13 @@
 
 ## Unreleased · ABI 1 · schema 4
 
+### Next-generation development branch
+
+- Discover contracts and inspect raw imports without writes.
+- Page compact summaries, fetch exact rows and reverse guarded bulk edits.
+- Opt into maximum feasible quota assignment and historical path evidence.
+- Preserve ABI, existing greedy selection, release identifier and schema.
+
 ### Integrity hardening after f7ad111
 
 - Reject oversized JSON integer tokens before they can round source IDs.

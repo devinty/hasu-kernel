@@ -195,3 +195,9 @@ cases with 1621 OK statuses including diagnostic reports. No findings.
 This bounded campaign checks ABI status and buffer handling. It cannot
 establish semantic correctness for every mutated input. System SQLite
 and ICU binaries were uninstrumented.
+
+Separate Debug static ThreadSanitizer CTest passed 3/3 in 39.65 s using
+the same sanitizer commands with a fresh directory and
+`-fsanitize=thread -fno-omit-frame-pointer -g1` for both languages,
+`-no-pie` for executable linking. No native ARM64, Windows or macOS
+run was performed for this branch.

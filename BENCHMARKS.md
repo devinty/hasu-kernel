@@ -238,3 +238,54 @@ Python is a test client and is not required by the library.
 Debug shared kernel_integrity serializes both parsed responses with compact
 JSON. For 100 fill rows with 8192 metadata bytes each, full browse used
 846351 bytes and summaries used 32769 bytes (96.1% smaller). Token length varies.
+
+## Schema 4 next-generation branch
+
+Linux x86-64 AMD EPYC sandbox, four visible CPUs, about 4 GiB RAM,
+GCC 14.2 Release shared. Base 174baef and candidate library f87092a.
+Run once per size in a new temporary database. Times measure individual
+ABI calls in milliseconds unless marked warm (median of five for search).
+Peak KiB is Linux process VmHWM including Python and buffers. Phases run
+in separate processes. These are observations without confidence bounds.
+The grouped early-fill outlier in the baseline and small differences in
+unchanged export code warrant repeated measurements before inference.
+
+```sh
+python3 tests/mixed.py /path/to/base/libhasu_kernel.so 100000
+for n in 0 1 100 1000 10000 50000 100000; do
+    HASU_HISTORY=1000 python3 tests/mixed.py build/libhasu_kernel.so "$n"
+done
+```
+
+| 100k metric | Base | Candidate | Change |
+|---|---:|---:|---:|
+| import | 3981.513 | 4092.088 | +2.8% |
+| start | 3.394 | 3.192 | -6.0% |
+| group | 11.732 | 3.792 | -67.7% |
+| pageWarm | 0.29 | 0.302 | +4.1% |
+| substringWarm | 85.365 | 88.31 | +3.4% |
+| export | 680.043 | 717.641 | +5.5% |
+| createPeakKiB | 214588 | 214480 | -0.1% |
+| groupPeakKiB | 25692 | 25896 | +0.8% |
+| exportPeakKiB | 60584 | 60320 | -0.4% |
+
+| rows | compact | detail | maximumPreview | bulk | rowEvidence | hierarchy |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.077 | — | — | — | — | — |
+| 1 | 0.111 | 0.076 | 0.096 | 9.412 | 62.347 | 50.475 |
+| 100 | 1.061 | 0.08 | 0.525 | 10.094 | 55.26 | 50.8 |
+| 1000 | 1.008 | 0.084 | 4.719 | 97.504 | 55.046 | 58.008 |
+| 10000 | 1.111 | 0.154 | 53.711 | 95.034 | 56.504 | 143.907 |
+| 50000 | 0.985 | 0.151 | 258.917 | 97.082 | 51.674 | 310.125 |
+| 100000 | 0.965 | 0.14 | 506.808 | 93.915 | 57.607 | 592.185 |
+
+At 100k, compact responses used 20049 bytes versus 41606 for 100 full
+mixed rows. Maximum preview requests 30 items split evenly across an
+unrestricted and a section-0 group. The full candidate phase peaked at
+46356 KiB. Bulk updates the topic on up to 1000 rows. History adds 1000
+single-item sessions repeating row 1 with alternating responses after
+four blank submissions and the topic edit. Before the edit and additional
+history the hierarchy scan took 525.26 ms. The history process peaked at
+27260 KiB. Final database size was 82010112 bytes including the extra
+writes. Avoid comparing that size to the unextended baseline. Neither
+the history shape nor these cold samples establish general latency bounds.

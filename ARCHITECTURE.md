@@ -99,3 +99,29 @@ The unique sequence breaks ties. No global random sequence controls draws.
 Only the connection nonce uses SQLite randomness. API dispatch still owns
 the transaction boundary for all operations. No additional repository or
 service layer participates in persistence.
+
+### Schema 4 extensions
+
+Compact reads share browse SQL, filtering and cancellation. Summary
+serialization uses one scoring projection at a time. Searching explanation
+text still reads the source through SQLite. No persisted search index or
+evidence cache is added. Bulk writes reuse the ordinary archive and
+revision transaction. A descriptor identifies an expected post-edit row
+version. Schema 4 stores neither batch identity nor visibility in the
+archive, so visibility reversal uses the explicit inverse action.
+
+Maximum allocation keeps SQL and snapshot construction in api.cpp and
+isolates residual graph logic in matching.cpp. The network has one
+source edge per group, one unit edge per match and a unit sink edge per
+row. Integral flow conserves quotas and row uniqueness. When the sink
+is unreachable the residual cut certifies maximum fill. Group scanning
+takes O(bank rows × groups) filter comparisons plus projection costs.
+For V vertices and E edges, graph storage is O(V+E) and Dinic's general
+time bound is O(V²E). Ordered node lookup adds O(E log V). Seeded draws
+also retain the legacy active ID permutation and optional seen set.
+The matching limits do not bound those earlier scans.
+
+Hierarchy aggregation reads validated snapshots in completion order.
+Classification paths are arrays, avoiding ambiguous concatenated labels.
+The active-row pass intersects present membership with historical grade
+identities. No history is rewritten, even when a source record moves.

@@ -62,3 +62,9 @@ It checks 10,000 records per format, cancellation at the final row,
 export and reimport, scoring, analytics, reopening and SQLite integrity.
 
 See [verification results](VERIFICATION.md) for migration, cross-binary and sanitizer checks.
+
+## Next-generation development branch
+
+Start with [feature negotiation](API.md#feature-negotiation) on an empty
+handle. ABI 1 and schema 4 remain unchanged. See the [consumer workflow](REFINEMENT.md#optional-schema-4-workflow)
+and [development checkpoint](NEXT.md) for tested scope and remaining gates.
