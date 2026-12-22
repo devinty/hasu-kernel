@@ -203,7 +203,7 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
@@ -211,3 +211,26 @@ Version 1 denotes the initial documented behavior. This is a selective
 registry, not a complete dispatch table. Groups are namespaces. Selection
 names describe existing ordered greedy, adaptive and seeded draw behavior.
 Limits are inclusive maxima. Older builds can reject discovery with INVALID.
+
+### Compact bank reads
+
+`question.summaries` accepts the question.browse filters and limits, in
+ascending row order only. Pass next as after together with the opaque
+token on the same handle, keeping all filters unchanged. Stop at null.
+A stale generation or changed continuation conflicts. Tokens include
+filter values and must be kept private. They prevent accidental reuse,
+not deliberate modification. Preview is a prefix of at most 160 UTF-8
+bytes ending on a code point boundary. Graphemes may span that boundary.
+Classification strings remain full length. Example for `{"limit":1}`
+
+```json
+{"items":[{"row":1,"revision":1,"preview":"Q","promptBytes":1,"truncated":false,"type":"fill","exam":"","section":"","topic":"","optionCount":0,"eligible":true,"deleted":false}],"next":null,"token":"1/1/1/summaries/{}/null"}
+```
+
+`question.detail` takes `{"row":1}` and includes hidden rows. Missing
+identities return NOT_FOUND. Both reads support cancellation through the
+normal synchronous callback. Example detail
+
+```json
+{"row":1,"revision":1,"question":{"prompt":"Q","type":"fill","answer":"a"},"context":{},"deleted":false}
+```

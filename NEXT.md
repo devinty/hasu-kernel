@@ -9,3 +9,4 @@ Sequence after discovery is summary/detail, diagnostics, atomic edits,
 optimal allocation, hierarchical evidence and compatibility tests.
 Full matrix and later priorities remain open.
 Discovery passed Debug shared kernel_integrity. Next implement projection-only pages.
+Debug shared integrity passed compact pagination, changed filter/position, stale revision, UTF-8 and hidden detail. Next inspect imports.

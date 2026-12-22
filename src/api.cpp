@@ -1114,7 +1114,7 @@ struct ScanProgress {
     ~ScanProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
 };
 
-Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhanced, bool facets) {
+Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhanced, bool facets, bool compact = false) {
     require(request.is_object(), "expected page settings");
     int limit = bounded_integer(request.value("limit", Json(100)), 1, 1000);
     std::string field;
@@ -1124,6 +1124,7 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
     }
     std::string sql = facets ? "SELECT json_quote(" + field + "),count(*) FROM question WHERE deleted=?"
                              : "SELECT id,revision,payload,context FROM question WHERE deleted=? AND id>?";
+    if (compact) sql = "SELECT id,revision,projection FROM question WHERE deleted=? AND id>?";
     std::vector<std::string> params;
     if (facets && request.contains("after")) {
         sql += " AND " + field + ">?";
@@ -1184,7 +1185,18 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
         }
         if (facets)
             items.push_back({{"label", read.json(0)}, {"count", read.integer(1)}});
-        else
+        else if (compact) {
+            auto item = read.json(2);
+            const auto &prompt = item.at("prompt").get_ref<const std::string &>();
+            size_t end = std::min<size_t>(160, prompt.size());
+            while (end && end < prompt.size() && (prompt[end] & 0xc0) == 0x80) --end;
+            items.push_back({{"row",read.integer(0)}, {"revision",read.integer(1)},
+                             {"preview",prompt.substr(0,end)}, {"promptBytes",prompt.size()},
+                             {"truncated",end < prompt.size()}, {"type",kind(item)},
+                             {"exam",item.value("exam","")}, {"section",item.value("section","")},
+                             {"topic",item.value("topic","")}, {"optionCount",choices(item).size()},
+                             {"eligible",eligible(item)}, {"deleted",request.value("deleted",false)}});
+        } else
             items.push_back({{"row", read.integer(0)}, {"revision", read.integer(1)},
                              {"question", read.json(2)}, {"context", read.json(3)}});
         progress.report(items.size(), 0);
@@ -1192,15 +1204,23 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
     return {{"items", std::move(items)}, {"next", next}};
 }
 
-Json browse(hasu_workspace &workspace, const Json &request, const Progress &progress, bool facets) {
+Json browse(hasu_workspace &workspace, const Json &request, const Progress &progress, bool facets, bool compact = false) {
     auto token = generation(workspace);
+    if (compact) {
+        require(request.is_object() && !request.contains("sort"), "expected row order");
+        nlohmann::json filters = request;
+        for (auto field : {"after","token","limit"}) filters.erase(field);
+        token += "/summaries/" + filters.dump() + "/";
+        require(request.contains("after") == request.contains("token"), "incomplete cursor");
+    }
     if (request.contains("after") || request.contains("token")) {
-        if (request.at("token").get<std::string>() != token)
+        if (request.at("token").get<std::string>() != token + (compact ? request.at("after").dump() : ""))
             throw Failure(HASU_CONFLICT, "workspace changed, restart browsing");
     }
     ScanProgress scan(workspace.db, progress);
     try {
-        auto result = page(workspace.db, request, progress, true, facets);
+        auto result = page(workspace.db, request, progress, true, facets, compact);
+        if (compact) token += result.at("next").dump();
         result["token"] = token;
         return result;
     } catch (const Failure &) {
@@ -1216,6 +1236,9 @@ Json revisions(sqlite3 *db, const Json &request, std::string_view op, const Prog
     if (!current.row()) throw Failure(HASU_NOT_FOUND, "question not found");
     auto revision = current.integer(0);
     progress.report(0, revision);
+    if (op == "question.detail")
+        return {{"row",id},{"revision",revision},{"question",current.json(1)},
+                {"context",current.json(2)},{"deleted",current.integer(3) != 0}};
     if (op == "question.revisions") {
         Statement read(db, "SELECT revision,payload FROM archive WHERE question=? ORDER BY revision");
         read.bind(1, id);
@@ -1393,13 +1416,15 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1}}},
+                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1}}},
                 {"formats", {"json","jsonl","csv"}},
                 {"types", {"choice","truefalse","fill","numerical","descriptive"}},
                 {"selection", {"greedy","adaptive","seeded"}},
                 {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
                 {"optional", {{"streamingImport",false}}}};
     }
+    if (op == "question.summaries") return browse(workspace, request, progress, false, true);
+    if (op == "question.detail") return revisions(db, request, op, progress);
     if (op == "question.browse" || op == "question.facets")
         return browse(workspace, request, progress, op == "question.facets");
     if (op == "study.read") {

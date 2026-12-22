@@ -232,3 +232,9 @@ For each metric take the middle of the three observations at the same size
 and build. Divide KiB by 1,024 for MiB. Divide row count by median import
 seconds for throughput. Run the Python harness only on Linux with /proc.
 Python is a test client and is not required by the library.
+
+## Compact page fixture
+
+Debug shared kernel_integrity serializes both parsed responses with compact
+JSON. For 100 fill rows with 8192 metadata bytes each, full browse used
+846351 bytes and summaries used 32769 bytes (96.1% smaller). Token length varies.

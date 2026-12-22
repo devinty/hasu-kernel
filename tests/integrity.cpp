@@ -323,6 +323,46 @@ void cancellation() {
     }
 }
 
+void summaries() {
+    auto db = open(":memory:");
+    auto caps = call(db.get(),"kernel.capabilities","{}").at("features");
+    CHECK(caps.at("question.summaries") == 1 && caps.at("question.detail") == 1);
+    CHECK(call(db.get(),"question.summaries","{}").at("items").empty());
+    Json source = {{"prompt",std::string(159,'a')+"🌱"},{"type","fill"},{"answer","secret"},
+                   {"metadata",std::string(8192,'x')}};
+    Json bank = Json::array();
+    for (int i=0;i<100;++i) bank.push_back(source);
+    call(db.get(),"question.import",bank.dump());
+    auto full = call(db.get(),"question.browse","{}").dump().size();
+    auto compact = call(db.get(),"question.summaries","{}").dump();
+    CHECK(compact.size()*10 < full && compact.find("secret") == std::string::npos);
+    std::cout << "100 rows full/summary bytes " << full << "/" << compact.size() << '\n';
+    Json query = {{"eligible",true},{"limit",1}};
+    for (int i=1;i<=100;++i) {
+        auto page = call(db.get(),"question.summaries",query.dump());
+        auto row = page.at("items").at(0);
+        CHECK(row.at("row") == i && row.at("preview") == std::string(159,'a'));
+        CHECK(row.at("truncated") && row.at("promptBytes") == 163);
+        CHECK(page.at("next").is_null() == (i == 100));
+        query["after"] = page.at("next");
+        query["token"] = page.at("token");
+        if (i == 1) {
+            auto changed = query;
+            changed["eligible"] = false;
+            call(db.get(),"question.summaries",changed.dump(),HASU_CONFLICT);
+            changed = query;
+            changed["after"] = 2;
+            call(db.get(),"question.summaries",changed.dump(),HASU_CONFLICT);
+        }
+    }
+    auto first = call(db.get(),"question.summaries",R"({"limit":1})");
+    call(db.get(),"question.delete",R"({"row":1,"revision":1})");
+    call(db.get(),"question.summaries",Json{{"token",first.at("token")},{"after",1}}.dump(),HASU_CONFLICT);
+    auto detail = call(db.get(),"question.detail",R"({"row":1})");
+    CHECK(detail.at("deleted") && detail.at("revision") == 2 && detail.at("question") == source);
+    call(db.get(),"question.detail",R"({"row":101})",HASU_NOT_FOUND);
+}
+
 void discovery() {
     auto db = open(":memory:");
     auto caps = call(db.get(), "kernel.capabilities", "{}");
@@ -336,6 +376,7 @@ void discovery() {
 
 int main() try {
     discovery();
+    summaries();
     allocation_parity();
     queries();
     grading_matrix();
