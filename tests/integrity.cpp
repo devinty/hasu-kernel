@@ -65,6 +65,36 @@ void allocation_parity() {
     CHECK(successful > 0 && unavailable > 0);
 }
 
+void queries() {
+    auto db = open(":memory:");
+    call(db.get(), "question.import", R"({"exam":"Exam","questions":[
+      {"prompt":"%_! First","section":"A","topic":"shared"},
+      {"prompt":"%_! Second","section":"A","topic":"shared","choices":["a","b"],"correct":0},
+      {"prompt":"Third","section":"B","topic":"shared","type":"essay"},
+      {"prompt":"Fourth","type":"numerical","answer":0}]})");
+    auto request = Json::parse(R"({"exam":"Exam","section":"A","topic":"shared","type":"choice","eligible":true,
+                                  "search":"%_!","limit":1})");
+    auto page = call(db.get(), "question.browse", request.dump());
+    CHECK(page.at("next").is_null() && page.at("items").at(0).at("row") == 2);
+    request["eligible"] = false;
+    CHECK(call(db.get(), "question.browse", request.dump())["items"][0]["row"] == 1);
+    CHECK(call(db.get(), "question.facets", R"({"by":"topic","eligible":true})")["items"] ==
+          Json::parse(R"([{"label":"","count":1},{"label":"shared","count":2}])"));
+    call(db.get(), "question.browse", R"({"eligible":1})", HASU_INVALID);
+    call(db.get(), "question.facets", R"({"by":"topic","eligible":"true"})", HASU_INVALID);
+    CHECK(call(db.get(), "question.browse", R"({"search":""})")["items"].size() == 4);
+    CHECK(call(db.get(), "question.page", R"({"after":9223372036854775807})")["items"].empty());
+    for (auto op : {"question.page","question.browse"}) {
+        CHECK(call(db.get(), op, Json{{"search",std::string(4096,'q')}}.dump())["items"].empty());
+        call(db.get(), op, Json{{"search",std::string(4097,'q')}}.dump(), HASU_INVALID);
+    }
+    call(db.get(), "question.patch", R"({"row":1,"revision":1,"fields":{"type":"essay"}})");
+    CHECK(call(db.get(), "question.browse", R"({"eligible":false})")["items"].empty());
+    call(db.get(), "question.delete", R"({"row":1,"revision":2})");
+    CHECK(call(db.get(), "question.browse", R"({"eligible":true,"deleted":true})")["items"][0]["row"] == 1);
+    CHECK(call(db.get(), "exam.preview", R"({"count":4})")["available"] == false);
+}
+
 void projections() {
     auto db = open(":memory:");
     Json bad = Json::parse(R"([
@@ -186,6 +216,7 @@ void cancellation() {
 
 int main() try {
     allocation_parity();
+    queries();
     projections();
     preservation();
     cancellation();

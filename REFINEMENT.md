@@ -221,3 +221,19 @@ in source order. Use exam.practice for explicit row order. Preview does
 not reserve rows. Cancellation checks occur while scanning exclusion history,
 every 1,024 bank IDs and per candidate. Each phase can reset progress.
 Retry with the same seed only if workspace data remains unchanged.
+
+### Eligibility filter
+
+On this hardening candidate, question.browse and question.facets accept
+an optional boolean eligible. For example, `{"eligible":false,"limit":25}`
+returns the usual items, next and token fields for unresolved active rows.
+`{"by":"topic","eligible":true}` counts gradeable or manually assessable
+items by topic. The filter uses the saved projection and the examination
+predicate before pagination or grouping. Re-previewing a source record
+instead could give different results after importer changes. With deleted
+true the predicate tests content only. Restore before practice. Omission
+keeps prior behavior. A non-boolean is HASU_INVALID. Scan cancellation,
+threading, buffer ownership and tokens are unchanged. No schema change or
+eligibility cache. This filter parses candidate projections and may scan
+many rows. Older builds ignore the unknown field. Gate use on a verified
+commit. Legacy question.page has no eligibility filter.

@@ -29,6 +29,19 @@ void exec(sqlite3 *db, const char *sql) {
     check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
 }
 
+Json stored_json(const char *data, int length) {
+    if (!data || std::memchr(data, 0, length))
+        throw Failure(HASU_STORAGE, "missing or truncated workspace JSON");
+    try {
+        // Stored snapshots can wrap a request in additional containers.
+        return parse_json({data, static_cast<size_t>(length)}, true, 272);
+    } catch (const Json::exception &) {
+        throw Failure(HASU_STORAGE, "malformed workspace JSON");
+    } catch (const Failure &failure) {
+        throw Failure(HASU_STORAGE, failure.what());
+    }
+}
+
 class Statement {
     sqlite3 *db;
     sqlite3_stmt *stmt = nullptr;
@@ -58,16 +71,7 @@ public:
     Json json(int column) {
         const auto *data = reinterpret_cast<const char *>(sqlite3_column_text(stmt, column));
         const auto length = sqlite3_column_bytes(stmt, column);
-        if (!data || std::memchr(data, 0, length))
-            throw Failure(HASU_STORAGE, "missing or truncated workspace JSON");
-        try {
-            // Stored snapshots can wrap a request in additional containers.
-            return parse_json({data, static_cast<size_t>(length)}, true, 272);
-        } catch (const Json::exception &) {
-            throw Failure(HASU_STORAGE, "malformed workspace JSON");
-        } catch (const Failure &failure) {
-            throw Failure(HASU_STORAGE, failure.what());
-        }
+        return stored_json(data, length);
     }
 };
 
@@ -1063,6 +1067,20 @@ std::string generation(hasu_workspace &workspace) {
            "/" + std::to_string(sqlite3_total_changes64(workspace.db));
 }
 
+// Use the stored scoring projection and the exact same eligibility policy
+// as exam selection. Filtering happens before SQL grouping and pagination.
+void eligible_sql(sqlite3_context *context, int, sqlite3_value **args) noexcept {
+    try {
+        auto text = reinterpret_cast<const char *>(sqlite3_value_text(args[0]));
+        auto item = stored_json(text, sqlite3_value_bytes(args[0]));
+        sqlite3_result_int(context, eligible(item));
+    } catch (const std::bad_alloc &) {
+        sqlite3_result_error_nomem(context);
+    } catch (...) {
+        sqlite3_result_error(context, "invalid stored question projection", -1);
+    }
+}
+
 void fold_text(sqlite3_context *context, int, sqlite3_value **args) noexcept {
     try {
         auto text = reinterpret_cast<const char *>(sqlite3_value_text(args[0]));
@@ -1117,6 +1135,8 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
             params.push_back(request.at(label).get<std::string>());
         }
     }
+    if (enhanced && request.contains("eligible"))
+        sql += request.at("eligible").get<bool>() ? " AND hasu_eligible(projection)" : " AND NOT hasu_eligible(projection)";
     if (request.contains("study")) {
         sql += " AND id IN (SELECT value FROM study_set,json_each(study_set.rows) WHERE study_set.id=?)";
         params.push_back(request.at("study").get<std::string>());
@@ -1563,6 +1583,8 @@ hasu_status hasu_open(const char *path, hasu_workspace **workspace, char **error
         sqlite3_randomness(sizeof(result->instance), &result->instance);
         check(result->db, sqlite3_create_function_v2(result->db, "hasu_fold", 1,
               SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_DIRECTONLY, nullptr, fold_text, nullptr, nullptr, nullptr));
+        check(result->db, sqlite3_create_function_v2(result->db, "hasu_eligible", 1,
+              SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_DIRECTONLY, nullptr, eligible_sql, nullptr, nullptr, nullptr));
         initialize(result->db);
         *workspace = result.release();
     });
