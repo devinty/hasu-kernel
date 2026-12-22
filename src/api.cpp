@@ -533,7 +533,7 @@ Json save_session(sqlite3 *db, const Json &selected, const Json &ids, const Json
     return {{"session", sqlite3_last_insert_rowid(db)}, {"questions", view}};
 }
 
-Json start(sqlite3 *db, const Json &request, const Progress &progress) {
+Json start(sqlite3 *db, const Json &request, const Progress &progress, bool preview) {
     Json settings = request;
     if (request.contains("profile")) {
         Statement read(db, "SELECT payload FROM profile WHERE id=?");
@@ -578,7 +578,9 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
     }
     std::set<int64_t> used;
     Json selected = Json::array(), ids = Json::array(), view = Json::array();
+    Json allocations = Json::array();
     auto take = [&](int amount, const Json &filter) {
+        int requested = amount;
         for (const auto &row : rows) {
             if (!amount)
                 break;
@@ -586,12 +588,16 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
             if (!matches(question, filter, "section") || !matches(question, filter, "topic")
                 || !used.insert(row.at("row").get<int64_t>()).second)
                 continue;
-            selected.push_back(question);
-            ids.push_back(row.at("row"));
-            view.push_back(public_question(question));
+            if (!preview) {
+                selected.push_back(question);
+                ids.push_back(row.at("row"));
+                view.push_back(public_question(question));
+            }
             --amount;
         }
-        if (amount)
+        if (preview)
+            allocations.push_back({{"requested", requested}, {"filled", requested - amount}});
+        else if (amount)
             throw Failure(HASU_CONFLICT, "insufficient eligible questions for requested allocation");
     };
     if (settings.contains("groups")) {
@@ -599,14 +605,60 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress) {
         auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
         for (size_t i = 0; i < groups.size(); ++i)
             take(counts[i].get<int>(), groups[i]);
-        require(selected.size() == static_cast<size_t>(count), "blueprint did not allocate all questions");
     } else {
         take(count, Json::object());
     }
+    if (preview)
+        return {{"available", used.size() == static_cast<size_t>(count)}, {"groups", allocations}};
+    require(selected.size() == static_cast<size_t>(count), "blueprint did not allocate all questions");
     return save_session(db, selected, ids, settings.value("marking", Json::object()), savedSettings, view);
 }
 
-Json session(sqlite3 *db, const Json &request, std::string_view op) {
+Json open_exams(sqlite3 *db, const Json &request, const Progress &progress) {
+    auto limit = bounded_integer(request.value("limit", Json(100)), 1, 1000);
+    Statement read(db, "SELECT id FROM session WHERE result IS NULL AND id>? ORDER BY id LIMIT ?");
+    read.bind(1, nonnegative_integer(request.value("after", Json(0))));
+    read.bind(2, limit + 1);
+    Json ids = Json::array(), next = nullptr;
+    while (read.row()) {
+        if (ids.size() == static_cast<size_t>(limit)) {
+            next = ids.back();
+            break;
+        }
+        ids.push_back(read.integer(0));
+        progress.report(ids.size(), 0);
+    }
+    return {{"sessions", ids}, {"next", next}};
+}
+
+Json checkpoint(sqlite3 *db, int64_t id, Json &snapshot, const Json &request, const Progress &progress) {
+    const auto &items = snapshot.at("items");
+    const auto &responses = request.at("responses");
+    require(responses.is_array() && responses.size() == items.size(), "one response per question is required");
+    auto position = bounded_integer(request.at("position"), 0, static_cast<int>(items.size()) - 1);
+    auto elapsed = nonnegative_integer(request.at("elapsedMs"));
+    auto revision = nonnegative_integer(request.at("revision"));
+    require(revision < INT64_MAX, "checkpoint revision exhausted");
+    if (snapshot.contains("draft"))
+        require(elapsed >= snapshot.at("draft").at("elapsedMs"), "elapsed time cannot decrease");
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto &response = responses.at(i);
+        auto selected = validate_response(items.at(i), response);
+        require(!response.contains("grade"), "cannot grade a draft");
+        if (response.value("skipped", false))
+            require(selected.empty() && !response.value("checked", false), "skipped response must be blank");
+        progress.report(i + 1, items.size());
+    }
+    snapshot["draft"] = {{"revision", revision + 1}, {"responses", responses},
+                         {"position", position}, {"elapsedMs", elapsed}};
+    Statement save(db, "UPDATE session SET snapshot=? WHERE id=? AND result IS NULL");
+    save.bind(1, snapshot.dump());
+    save.bind(2, id);
+    save.row();
+    return {{"session", id}, {"revision", revision + 1}};
+}
+
+Json session(sqlite3 *db, const Json &request, std::string_view op, const Progress &progress) {
     auto id = nonnegative_integer(request.at("session"));
     Statement read(db, "SELECT snapshot,result IS NOT NULL,result,responses FROM session WHERE id=?");
     read.bind(1, id);
@@ -630,7 +682,25 @@ Json session(sqlite3 *db, const Json &request, std::string_view op) {
         throw Failure(HASU_CONFLICT, "session already completed");
     auto snapshot = read.json(0);
     check_snapshot(snapshot);
-    const auto &responses = request.at("responses");
+    const auto &items = snapshot.at("items");
+    auto revision = snapshot.contains("draft") ? nonnegative_integer(snapshot.at("draft").at("revision")) : 0;
+    if (op == "exam.resume") {
+        Json view = Json::array();
+        for (const auto &item : items) {
+            view.push_back(public_question(item));
+            progress.report(view.size(), items.size());
+        }
+        return {{"session", id}, {"questions", view}, {"revision", revision},
+                {"draft", snapshot.value("draft", Json(nullptr))}};
+    }
+    if (op == "exam.checkpoint" || op == "exam.finish") {
+        if (nonnegative_integer(request.at("revision")) != revision)
+            throw Failure(HASU_CONFLICT, "stale checkpoint");
+        if (op == "exam.checkpoint") return checkpoint(db, id, snapshot, request, progress);
+        require(!request.contains("responses"), "finish uses the saved responses");
+        if (!revision) throw Failure(HASU_CONFLICT, "no saved checkpoint");
+    }
+    const auto &responses = op == "exam.finish" ? snapshot.at("draft").at("responses") : request.at("responses");
     auto result = score(snapshot.at("items"), responses, snapshot.at("marking"));
     auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -999,10 +1069,12 @@ Json dispatch(sqlite3 *db, std::string_view op, const Json &request, const Progr
     }
     if (op == "blueprint.allocate")
         return quotas(request);
-    if (op == "exam.start")
-        return start(db, request, progress);
-    if (op == "exam.complete" || op == "exam.result" || op == "exam.review")
-        return session(db, request, op);
+    if (op == "exam.open") return open_exams(db, request, progress);
+    if (op == "exam.start" || op == "exam.preview")
+        return start(db, request, progress, op == "exam.preview");
+    if (op == "exam.complete" || op == "exam.result" || op == "exam.review" ||
+        op == "exam.resume" || op == "exam.checkpoint" || op == "exam.finish")
+        return session(db, request, op, progress);
     if (op == "attempt.history")
         return history(db, progress);
     if (op == "learning.breakdown") return breakdown(db, request, progress);
@@ -1131,6 +1203,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         const bool write = op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
                            op == "question.import" || op == "profile.save" || op == "exam.start" ||
+                           op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
         auto output = dispatch(workspace->db, op, input, {callback, context}).dump();

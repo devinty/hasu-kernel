@@ -120,6 +120,27 @@ static double marks(const Json &rule, const char *field, double fallback) {
     return value;
 }
 
+Json validate_response(const Json &item, const Json &response) {
+    require(response.is_object() && (!response.contains("checked") || response.at("checked").is_boolean()),
+            "expected response object with optional boolean checked");
+    auto selected = response.value("selection", Json::array());
+    require(selected.is_array(), "selection must be an array");
+    auto confidence = response.value("confidence", std::string());
+    require(!response.contains("confidence") || confidence == "Guessing" ||
+            confidence == "Unsure" || confidence == "Certain", "invalid confidence");
+    auto options = choices(item);
+    if (kind(item) == "choice" || kind(item) == "truefalse") {
+        std::set<size_t> seen;
+        for (const auto &index : selected) {
+            require(index.is_number_integer() && index >= 0 && index < options.size(), "invalid choice index");
+            require(seen.insert(index.get<size_t>()).second, "duplicate choice index");
+        }
+    } else {
+        require(selected.empty() || (selected.size() == 1 && selected.front().is_string()), "invalid typed response");
+    }
+    return selected;
+}
+
 Json score(const Json &questions, const Json &responses, const Json &marking) {
     require(responses.is_array() && responses.size() == questions.size(), "one response per question is required");
     require(marking.is_object(), "expected marking object");
@@ -131,23 +152,8 @@ Json score(const Json &questions, const Json &responses, const Json &marking) {
     for (size_t i = 0; i < questions.size(); ++i) {
         const auto &item = questions[i];
         const auto &response = responses[i];
-        require(response.is_object() && (!response.contains("checked") || response.at("checked").is_boolean()),
-                "expected response object with optional boolean checked");
-        auto selected = response.value("selection", Json::array());
-        require(selected.is_array(), "selection must be an array");
-        auto confidence = response.value("confidence", std::string());
-        require(!response.contains("confidence") || confidence == "Guessing" ||
-                confidence == "Unsure" || confidence == "Certain", "invalid confidence");
+        auto selected = validate_response(item, response);
         auto options = choices(item);
-        if (kind(item) == "choice" || kind(item) == "truefalse") {
-            std::set<size_t> seen;
-            for (const auto &index : selected) {
-                require(index.is_number_integer() && index >= 0 && index < options.size(), "invalid choice index");
-                require(seen.insert(index.get<size_t>()).second, "duplicate choice index");
-            }
-        } else {
-            require(selected.empty() || (selected.size() == 1 && selected.front().is_string()), "invalid typed response");
-        }
         auto state = verdict(item, selected, response);
         states.push_back(state);
         correct += state == "correct";

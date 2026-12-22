@@ -355,6 +355,67 @@ void protection(const std::string &path) {
     }
 }
 
+void resume_exam(const std::string &path) {
+    auto db = open(path);
+    call(db.get(), "question.import", R"([{"prompt":"Pick","section":"A","choices":["a","b"],"correct":1},
+       {"prompt":"Also","section":"A","type":"truefalse","answer":false},
+       {"prompt":"Numeric","type":"numerical","correct":1,"tolerance":0},
+       {"prompt":"Manual","type":"descriptive","rubric":"private"}])");
+    auto shortfall = call(db.get(), "exam.preview", R"({"count":4,"groups":[{"section":"A"},{"section":"A"}]})");
+    CHECK(shortfall == Json::parse(R"({"available":false,"groups":[{"requested":2,"filled":2},{"requested":2,"filled":0}]})"));
+    call(db.get(), "profile.save", R"({"id":"all","count":4,"marking":{"wrong":0.25}})");
+    CHECK(call(db.get(), "exam.preview", R"({"profile":"all"})").at("available") == true);
+    CHECK(call(db.get(), "exam.open", "{}").at("sessions").empty());
+    auto started = call(db.get(), "exam.start", R"({"profile":"all"})");
+    call(db.get(), "exam.practice", R"({"rows":[3,1]})");
+    CHECK(call(db.get(), "exam.open", R"({"limit":1})").at("next") == 1);
+    CHECK(call(db.get(), "exam.open", R"({"after":1})").at("sessions") == Json::array({2}));
+    const auto session = R"({"session":1})";
+    auto initial = call(db.get(), "exam.resume", session);
+    CHECK(initial.at("revision") == 0 && initial.at("draft").is_null());
+    CHECK(initial.at("questions") == started.at("questions"));
+    CHECK(initial.dump().find("correct") == std::string::npos && initial.dump().find("private") == std::string::npos);
+    call(db.get(), "exam.finish", R"({"session":1,"revision":0})", HASU_CONFLICT);
+    Json save = Json::parse(R"({"session":1,"position":2,"revision":0,"elapsedMs":3500,
+       "responses":[{"selection":[1]},{"skipped":true},{"selection":["1.0000001"]},{"selection":["essay"]}]})");
+    for (auto invalid : {R"({"selection":[1,1]})",R"({"selection":[2]})",R"({"selection":[-1]})",
+                         R"({"selection":[0],"skipped":true})",R"({"grade":"correct"})",R"({"checked":0})"}) {
+        auto bad = save;
+        bad["responses"][0] = Json::parse(invalid);
+        call(db.get(), "exam.checkpoint", bad.dump(), HASU_INVALID);
+    }
+    call(db.get(), "exam.checkpoint", save.dump(), HASU_CANCELLED, cancel_last);
+    CHECK(call(db.get(), "exam.resume", session) == initial);
+    auto peer = open(path);
+    CHECK(call(db.get(), "exam.checkpoint", save.dump()).at("revision") == 1);
+    call(peer.get(), "exam.checkpoint", save.dump(), HASU_CONFLICT);
+    call(peer.get(), "exam.finish", R"({"session":1,"revision":0})", HASU_CONFLICT);
+    call(peer.get(), "question.delete", R"({"row":1,"revision":1})");
+    call(peer.get(), "question.revise", R"({"row":3,"revision":1,"question":{"prompt":"New","type":"fill","correct":"1.0000001"}})");
+    peer.reset();
+    db.reset();
+    db = open(path);
+    auto resumed = call(db.get(), "exam.resume", session);
+    CHECK(resumed.at("questions") == initial.at("questions"));
+    CHECK(resumed["draft"]["responses"] == save["responses"] && resumed["draft"]["position"] == 2);
+    save["revision"] = 1;
+    save["elapsedMs"] = 3000;
+    call(db.get(), "exam.checkpoint", save.dump(), HASU_INVALID);
+    save["elapsedMs"] = 4000;
+    CHECK(call(db.get(), "exam.checkpoint", save.dump()).at("revision") == 2);
+    auto result = call(db.get(), "exam.finish", R"({"session":1,"revision":2})");
+    CHECK(result.at("states") == Json::array({"correct","blank","wrong","pending"}));
+    CHECK(result.at("points") == 0.75);
+    CHECK(call(db.get(), "exam.review", session).at("responses") == save.at("responses"));
+    call(db.get(), "exam.finish", R"({"session":1,"revision":2})", HASU_CONFLICT);
+    call(db.get(), "exam.checkpoint", save.dump(), HASU_CONFLICT);
+    call(db.get(), "exam.resume", session, HASU_CONFLICT);
+    call(db.get(), "exam.resume", R"({"session":42})", HASU_NOT_FOUND);
+    CHECK(call(db.get(), "exam.resume", R"({"session":2})")["questions"][0]["prompt"] == "Numeric");
+    db.reset();
+    std::filesystem::remove(path);
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -465,6 +526,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    resume_exam(path);
     protection(path);
     workflows(path);
     boundaries();

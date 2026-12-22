@@ -44,3 +44,38 @@ JSON parsing, lock waits or final serialization.
    files or edit user_version. Opening a legacy copy with this build upgrades
    it. Use the earlier compatible binary for downgrade recovery. Question export
    cannot restore sessions, memberships, revisions or schedules.
+
+## Examination continuity
+
+- `exam.preview` accepts the same settings as exam.start, including a profile.
+  `{"count":3}` → `{"available":false,"groups":[{"requested":3,"filled":2}]}`.
+  One entry per allocation in request order, or one for the whole exam.
+  Filled is capped at requested. The same greedy selection and adaptive
+  ordering run with the same bank progress. No session or reservation is
+  created. On a start conflict refresh the preview and highlight short groups.
+- `exam.open` lists unfinished session IDs in ascending order.
+  `{"limit":1,"after":0}` → `{"sessions":[7],"next":7}`. Follow next as
+  exclusive after until null. Limit defaults to 100, range 1–1000.
+- `exam.resume` takes `{"session":7}` →
+  `{"session":7,"questions":[{"prompt":"Example","type":"fill","choices":[],"multiple":false,"exam":"","section":"","topic":"","scenario":""}],"revision":0,"draft":null}`.
+  Uses the original learner view even after bank edits. Works for legacy
+  open exams and practice. No solution or rubric is exposed by the projection.
+- `exam.checkpoint` saves a complete draft in the session snapshot.
+  `{"session":7,"revision":0,"position":0,"elapsedMs":1200,"responses":[{"skipped":true}]}`
+  → `{"session":7,"revision":1}`. Resume now includes revision 1 and a draft
+  with revision, position, elapsedMs and responses. Supply a zero-based
+  position, nondecreasing client-measured elapsed milliseconds and one
+  response per item. This records time without enforcing a deadline.
+  Use {} for unanswered. Skipped true requires unchecked empty selection.
+  Both score as blank and remain distinguishable in review.responses.
+  The existing checked-empty rule still yields wrong. Grade is forbidden.
+  Open listing, resume and checkpoint report per item and support cancellation.
+- `exam.finish` takes `{"session":7,"revision":1}` and returns the standard
+  exam.complete result, including e.g. `{"states":["blank"],"blank":1}`
+  among its fields. It submits exactly the stored draft. No responses argument,
+  scoring callback or separate grading step. Save the last changes first.
+  A nonempty essay is pending. Missing draft, stale revision or closed exam
+  conflicts. Reload on conflict. Completion is atomic and final.
+  Existing exam.complete still accepts explicit responses and bypasses
+  checkpoint protection. Use one submission protocol per exam. No schema
+  change is needed. The snapshot retains its last draft after submission.

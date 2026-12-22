@@ -45,6 +45,7 @@ std::string kind(const Json &question);
 Json choices(const Json &question);
 Json key(const Json &question);
 bool eligible(const Json &question);
+Json validate_response(const Json &item, const Json &response);
 Json score(const Json &questions, const Json &responses, const Json &marking);
 Json quotas(const Json &request);
 Json schedule(const Json &request);
