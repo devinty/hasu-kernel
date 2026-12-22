@@ -2,14 +2,47 @@
 #include <algorithm>
 #include <charconv>
 #include <regex>
-#include <sstream>
+#include <cmath>
 #include <set>
 
 namespace hasu {
-Json parse_json(std::string_view input, bool strict, int limit) {
+namespace {
+// The JSON library falls back to double on integer overflow. Only revisit
+// successfully parsed documents with a float large enough for that fallback.
+void check_integer_literals(std::string_view input) {
+    bool quoted = false;
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (quoted && input[i] == '\\') {
+            ++i;
+        } else if (input[i] == '"') {
+            quoted = !quoted;
+        } else if (!quoted && (input[i] == '-' || (input[i] >= '0' && input[i] <= '9'))) {
+            auto end = input.find_first_not_of("0123456789+-.eE", i);
+            if (end == input.npos) end = input.size();
+            auto number = input.substr(i, end - i);
+            if (number.size() >= 19 && number.find_first_of(".eE") == number.npos) {
+                int64_t negative;
+                uint64_t positive;
+                auto last = number.data() + number.size();
+                auto parsed = number.front() == '-' ? std::from_chars(number.data(), last, negative)
+                                                    : std::from_chars(number.data(), last, positive);
+                require(parsed.ec == std::errc{}, "integer outside 64-bit range, quote large identifiers");
+            }
+            i = end - 1;
+        }
+    }
+}
+}
+
+Json parse_json(std::string_view input, bool strict, int limit, const Progress &progress) {
+    size_t events = 0;
+    bool largeFloat = false;
     // Bound recursive copies and serialization, including opaque metadata.
     std::vector<std::set<std::string>> keys;
     auto check = [&](int depth, Json::parse_event_t event, Json &value) {
+        if (progress.callback && ++events % 256 == 0) progress.report(0, 0);
+        if (event == Json::parse_event_t::value && value.is_number_float() &&
+            std::abs(value.get<double>()) >= 0x1p63) largeFloat = true;
         require(depth <= limit, "JSON nesting is too deep");
         if (event == Json::parse_event_t::object_start)
             keys.emplace_back();
@@ -19,7 +52,11 @@ Json parse_json(std::string_view input, bool strict, int limit) {
             require(keys.back().insert(value.get<std::string>()).second, "duplicate JSON key");
         return true;
     };
-    return Json::parse(input, check, strict);
+    auto result = Json::parse(input, check, strict);
+    // A non-strict scalar can be a plain text answer probed by structured().
+    if (largeFloat && !result.is_discarded() && (strict || !result.is_number()))
+        check_integer_literals(input);
+    return result;
 }
 
 namespace {
@@ -167,7 +204,7 @@ Json choice_answers(const Json &source, const std::vector<Option> &options, bool
     return result;
 }
 
-Json csv(std::string_view input) {
+Json csv(std::string_view input, const Progress &progress) {
     std::vector<std::vector<std::string>> rows;
     std::vector<std::string> row;
     std::string cell;
@@ -184,6 +221,7 @@ Json csv(std::string_view input) {
         row.clear();
     };
     for (size_t i = 0; i < input.size(); ++i) {
+        if (i % 16384 == 0) progress.report(0, 0);
         char c = input[i];
         if (quoted) {
             if (c == '"' && i + 1 < input.size() && input[i + 1] == '"') {
@@ -217,6 +255,7 @@ Json csv(std::string_view input) {
     for (const auto &header : headers)
         require(!field_name(header).empty() && unique.insert(field_name(header)).second, "invalid or duplicate CSV header");
     for (size_t i = 1; i < rows.size(); ++i) {
+        if (i % 256 == 0) progress.report(0, 0);
         require(rows[i].size() == headers.size(), "CSV field count differs from header");
         Json object = Json::object();
         for (size_t fieldIndex = 0; fieldIndex < headers.size(); ++fieldIndex)
@@ -236,28 +275,32 @@ Json structured(const Json &value) {
 }
 }
 
-Json parse_import(std::string input) {
-    if (input.starts_with("\xef\xbb\xbf"))
-        input.erase(0, 3);
-    auto fenced = input.find("```") == std::string::npos ? std::string{} : trim(input);
-    if (fenced.starts_with("```") && fenced.ends_with("```") && fenced.find('\n') != std::string::npos) {
-        input = std::move(fenced);
-        auto start = input.find('\n') + 1;
-        if (start <= input.size() - 3)
-            input = input.substr(start, input.size() - start - 3);
+Json parse_import(std::string_view input, const Progress &progress) {
+    if (input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
+    constexpr auto space = " \t\r\n\f\v";
+    auto first = input.find_first_not_of(space);
+    require(first != input.npos, "empty question document");
+    if (input.substr(first).starts_with("```")) {
+        auto last = input.find_last_not_of(space);
+        auto newline = input.find('\n', first);
+        if (newline != input.npos && newline + 3 <= last && input.substr(last - 2, 3) == "```")
+            input = input.substr(newline + 1, last - newline - 3);
     }
-    auto root = parse_json(input, false);
-    if (!root.is_discarded())
-        return root;
-    std::istringstream lines(input);
+    auto root = parse_json(input, false, 256, progress);
+    if (!root.is_discarded()) return root;
+    auto remaining = input;
     Json records = Json::array();
-    std::string line;
-    while (std::getline(lines, line)) {
-        if (trim(line).empty())
-            continue;
-        auto record = parse_json(line, false);
-        if (record.is_discarded() || !record.is_object())
-            return csv(input);
+    while (!remaining.empty()) {
+        auto end = remaining.find('\n');
+        auto line = remaining.substr(0, end);
+        remaining.remove_prefix(end == remaining.npos ? remaining.size() : end + 1);
+        if (line.find_first_not_of(space) == line.npos) continue;
+        if (records.size() % 128 == 0) progress.report(0, 0);
+        auto record = parse_json(line, false, 256, progress);
+        if (record.is_discarded() || !record.is_object()) {
+            require(records.empty(), "invalid JSON Lines record");
+            return csv(input, progress);
+        }
         records.push_back(std::move(record));
     }
     return records;

@@ -37,8 +37,17 @@ inline int64_t nonnegative_integer(const Json &value) {
     return number;
 }
 
-Json parse_json(std::string_view input, bool strict = true, int limit = 256);
-Json parse_import(std::string input);
+struct Progress {
+    hasu_progress callback = nullptr;
+    void *context = nullptr;
+    void report(uint64_t completed, uint64_t total) const {
+        if (callback && callback(context, completed, total))
+            throw Failure(HASU_CANCELLED, "operation cancelled");
+    }
+};
+
+Json parse_json(std::string_view input, bool strict = true, int limit = 256, const Progress &progress = {});
+Json parse_import(std::string_view input, const Progress &progress);
 Json project_context(const Json &source);
 std::string source_prompt(const Json &source);
 Json project_question(const Json &source);

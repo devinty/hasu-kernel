@@ -84,15 +84,6 @@ public:
     }
 };
 
-struct Progress {
-    hasu_progress callback;
-    void *context;
-    void report(uint64_t completed, uint64_t total) const {
-        if (callback && callback(context, completed, total))
-            throw Failure(HASU_CANCELLED, "operation cancelled");
-    }
-};
-
 void check_layout(sqlite3 *db, int64_t schema) {
     Statement questions(db, "SELECT id,payload,projection,context FROM question LIMIT 0");
     Statement profiles(db, "SELECT id,payload FROM profile LIMIT 0");
@@ -1427,8 +1418,14 @@ hasu_status boundary(char **error, Action action) noexcept {
             *error = duplicate(failure.what());
         return failure.status;
     } catch (const Json::exception &failure) {
-        if (error)
-            *error = duplicate(failure.what());
+        // Library parse diagnostics can include the caller's entire input token.
+        if (error) {
+            const char *message = failure.id == 101 ? "malformed JSON or invalid UTF-8" :
+                                  failure.id == 403 ? "missing required field" :
+                                  failure.id == 406 ? "number outside supported range" :
+                                  "invalid JSON type, encoding or value";
+            *error = duplicate(message);
+        }
         return HASU_INVALID;
     } catch (...) {
         if (error)
@@ -1465,7 +1462,10 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
     return boundary(error, [&] {
         require(workspace && operation && request_json && response_json && response_json != error, "invalid call arguments");
         const std::string_view op(operation);
-        const auto input = (op == "question.import" || op == "question.preview") ? parse_import(request_json) : parse_json(request_json);
+        Progress progress{callback, context};
+        const bool importing = op == "question.import" || op == "question.preview";
+        if (importing) progress.report(0, 0);
+        const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);
         const bool write = op == "study.create" || op == "study.replace" || op == "study.remove" ||
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
@@ -1473,7 +1473,6 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
                            op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
-        Progress progress{callback, context};
         auto output = op == "question.export" ? export_questions(workspace->db, progress)
                                                : dispatch(*workspace, op, input, progress).dump();
         std::unique_ptr<char, decltype(&std::free)> buffer(duplicate(output.c_str()), &std::free);
