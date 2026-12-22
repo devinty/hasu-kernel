@@ -352,6 +352,7 @@ void validate_question(const Json &question) {
 struct Inspection {
     std::string format = "unknown";
     Json findings = Json::array();
+    std::vector<size_t> path;
     size_t total = 0, errors = 0, retained = 0;
     std::set<std::string> ids, delivered;
 
@@ -359,7 +360,7 @@ struct Inspection {
         ++total;
         errors += fatal;
         if (findings.size() < 100)
-            findings.push_back({{"code",code},{"index",index},{"field",field},
+            findings.push_back({{"code",code},{"index",index},{"path",path},{"field",field},
                                 {"severity",fatal ? "error" : "warning"}});
     }
 
@@ -407,34 +408,73 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     using Context = std::shared_ptr<const Json>;
     struct Row { const Json *original; Context context; };
     std::vector<Row> rows;
+    std::vector<std::vector<size_t>> locations;
+    size_t inheritedBytes = 0;
     auto collect = [&](auto &&visit, const Json &node, const Context &context, int depth) -> void {
         require(depth < 128, "question collection nesting is too deep");
-        require(node.is_array() || node.is_object(), "question collection contains a non-object");
-        if (node.is_array()) {
-            for (const auto &child : node)
-                visit(visit, child, context, depth + 1);
+        auto record = [&](const Json *value) {
+            if (inspection) {
+                require(rows.size() < 200000, "inspection limit");
+                locations.push_back(inspection->path);
+            }
+            rows.push_back({value, context});
+            if (rows.size() % 256 == 0) progress.report(0, 0);
+        };
+        auto child = [&](const Json &value, const Context &parent, size_t position) {
+            if (inspection) inspection->path.push_back(position);
+            visit(visit, value, parent, depth+1);
+            if (inspection) inspection->path.pop_back();
+        };
+        if (!node.is_array() && !node.is_object()) {
+            require(inspection, "question collection contains a non-object");
+            inspection->add("invalidRecord",rows.size(),"record",true);
+            record(nullptr);
             return;
         }
-        if (!source_prompt(node).empty()) {
-            rows.push_back({&node, context});
-            if (rows.size() % 256 == 0) progress.report(0, 0);
+        if (node.is_array()) {
+            for (size_t i=0;i<node.size();++i) child(node[i],context,i);
+            return;
+        }
+        try {
+            if (!source_prompt(node).empty()) {
+                record(&node);
+                return;
+            }
+        } catch (const Failure &failure) {
+            if (!inspection || std::string_view(failure.what()) != "missing question prompt") throw;
+            inspection->add("missingPrompt",rows.size(),"prompt",true);
+            record(nullptr);
             return;
         }
         auto fields = project_context(node);
+        if (inspection) {
+            for (auto name : {"exam","section","topic","scenario","domain","module"}) {
+                if (node.contains(name) && node.at(name).is_structured() &&
+                    (node.at(name).is_array() || fields.at(std::string_view(name)=="domain" ? "section" :
+                     std::string_view(name)=="module" ? "topic" : name) == ""))
+                    inspection->add("invalidContext",nullptr,name);
+            }
+        }
         for (const auto &[field, value] : context->items())
             if (fields.at(field) == "") fields[field] = value;
+        if (inspection) {
+            inheritedBytes += fields.dump().size();
+            require(inheritedBytes <= 67108864, "inspection limit");
+        }
         Context inherited = std::make_shared<Json>(std::move(fields));
-        if (node.contains("questions")) {
-            visit(visit, node.at("questions"), inherited, depth + 1);
-        } else {
-            bool collection = false;
-            for (const auto &child : node) {
-                if (child.is_object() || child.is_array()) {
-                    collection = true;
-                    visit(visit, child, inherited, depth + 1);
-                }
+        bool collection = false;
+        const bool explicitChildren = node.contains("questions");
+        size_t position = 0;
+        for (auto it=node.begin();it!=node.end();++it,++position) {
+            if (explicitChildren ? it.key()=="questions" : it->is_structured()) {
+                child(*it,inherited,position);
+                collection = true;
             }
-            require(collection, "expected a question or collection");
+        }
+        if (!collection) {
+            require(inspection, "expected a question or collection");
+            inspection->add("missingPrompt",rows.size(),"prompt",true);
+            record(nullptr);
         }
     };
     progress.report(0, 0);
@@ -445,6 +485,13 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     size_t done = 0, available = 0;
     Json unresolved = Json::array();
     for (const auto &row : rows) {
+        if (inspection) {
+            inspection->path = locations.at(done);
+            if (!row.original) {
+                progress.report(++done, rows.size());
+                continue;
+            }
+        }
         SourceWarnings warnings;
         auto projection = project_question(*row.original, inspection ? &warnings : nullptr);
         auto inherited = Json::object();
@@ -491,7 +538,14 @@ Json inspect_import(sqlite3 *db, const char *input, const Progress &progress) {
     Inspection inspection;
     progress.report(0,0);
     try {
-        if (std::strlen(input) > 64 * 1024 * 1024)
+        // Bound separator-heavy documents before building the DOM. Count
+        // even quoted delimiters conservatively across all three formats.
+        size_t separators = 0, bytes = 0;
+        for (const char *p=input; *p && bytes <= 67108864 && separators <= 2000000; ++p) {
+            separators += *p==',' || *p=='[' || *p=='{' || *p=='\n' || *p==':';
+            if (++bytes % 65536 == 0) progress.report(0,0);
+        }
+        if (bytes > 67108864 || separators > 2000000)
             inspection.add("inputLimit",nullptr,"document",true);
         else {
             auto parsed = parse_import(input, progress, &inspection.format);
@@ -500,8 +554,7 @@ Json inspect_import(sqlite3 *db, const char *input, const Progress &progress) {
         }
     } catch (const Failure &failure) {
         if (failure.status != HASU_INVALID) throw;
-        inspection.add(std::string_view(failure.what()) == "missing question prompt" ?
-                       "missingPrompt" : "invalidDocument",nullptr,"document",true);
+        inspection.add(std::string_view(failure.what()) == "inspection limit" ? "inputLimit" : "invalidDocument",nullptr,"document",true);
     } catch (const Json::exception &) {
         inspection.add("invalidDocument",nullptr,"document",true);
     }

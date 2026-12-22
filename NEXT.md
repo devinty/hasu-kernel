@@ -39,3 +39,4 @@ duplicate groups, recommendations, practice planning, review protection,
 scoring explanations, deep health, wider process interruption/backup
 tests, native platform runs and the separately gated schema designs.
 No release or frontend adoption is implied.
+Follow-up: ordinal diagnostic paths, mixed invalid records, context warnings, inspection guards, cursor/graph/bulk/window edge tests passed (tests/advanced.py).

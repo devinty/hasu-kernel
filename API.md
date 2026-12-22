@@ -248,7 +248,7 @@ This cancellable dry run returns OK even for document errors. Check errors
 before importing. A document failure returns null counts and may leave
 format unknown. Unresolved includes invalid rows, indices sample up to
 100 valid but ineligible rows. Findings are capped at 100, for example
-`{"code":"missingClassification","index":0,"field":"topic","severity":"warning"}`.
+`{"code":"missingClassification","index":0,"path":[],"field":"topic","severity":"warning"}`.
 Index is zero-based discovery order or null at document scope.
 Errors include invalidDocument, missingPrompt, inputLimit (64 MiB),
 unsupportedType and invalidTolerance. Warnings include missingClassification,
@@ -349,3 +349,13 @@ before now regardless of eligibility. Current graded counts the intersection
 with rows graded under that path. Sessions and rows can span groups,
 so use total for deduplicated counts. Cancellation polls during session,
 bank and group iteration. Memory grows with distinct path/row pairs.
+
+Inspection paths are zero-based child ordinals through arrays and ordered
+objects, starting at [] for the parsed root. JSON Lines and CSV are parsed
+as arrays. Object ordinals keep potentially sensitive keys private.
+invalidRecord identifies non-object records, missingPrompt includes
+leaves with options but no prompt and invalidContext warns on unsupported
+structured parent labels. An inspection also stops at 200000 rows,
+64 MiB cumulative inherited contexts or 2000000 occurrences of comma,
+colon, opening brace/bracket and newline combined (even inside strings).
+These conservative dry-run limits leave normal import unchanged.
