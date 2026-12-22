@@ -250,5 +250,35 @@ class Contract(unittest.TestCase):
             self.assertEqual(before,path.read_bytes())
 
 
+    def test_windows(self):
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        with TemporaryDirectory() as tmp:
+            path=tmp+"/evidence"
+            with Handle(lib,path) as h:
+                h("question.import",prompt="P",type="fill",answer="yes")
+                h("study.create",id="s",rows=[1])
+                for i,answer in enumerate(["no","yes","no","yes"]):
+                    h("exam.practice",rows=[1])
+                    response=dict(selection=[answer])
+                    if i!=3:
+                        response["confidence"]="Certain" if i!=1 else "Unsure"
+                    h("exam.complete",session=i+1,responses=[response])
+            db=sqlite3.connect(path)
+            with db:
+                for i,ts in enumerate([10,10,25,20]):
+                    db.execute("UPDATE session SET result=json_set(result,'$.completedAt',?) WHERE id=?",(ts,i+1))
+            db.close()
+            with Handle(lib,path) as h:
+                report=h("learning.compare",before={"from":10,"until":20},after={"from":20,"until":26},study="s")
+                for side in ["before","after"]:
+                    w=report[side]
+                    self.assertEqual((w["graded"],w["firstCorrect"],w["latestCorrect"]),(2,0,1))
+                    self.assertEqual(w["confidence"]["Certain"]["wrong"],1)
+                    self.assertIsNone(w["confidence"]["Guessing"]["accuracy"])
+                self.assertEqual(report["change"]["accuracy"],0)
+                self.assertEqual(report["after"]["confidence"]["Unsure"]["graded"],0)
+
+
 if __name__ == "__main__":
     unittest.main()

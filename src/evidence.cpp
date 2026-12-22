@@ -116,4 +116,75 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress, bool 
     return result;
 }
 
+
+Json compare(sqlite3 *db,const Json &request,const Progress &progress) {
+    struct Window {
+        int64_t from,until;
+        EvidenceGroup total;
+        std::map<std::string,EvidenceGroup> bins;
+    };
+    auto membership=members(db,request);
+    auto applies=[&](int64_t id){return !request.contains("study") || membership.contains(id);};
+    std::vector<Window> windows;
+    for (auto name : {"before","after"}) {
+        const auto &period=request.at(name);
+        auto from=nonnegative_integer(period.at("from")), until=nonnegative_integer(period.at("until"));
+        require(from<until,"invalid time window");
+        windows.push_back({from,until,{},{}});
+    }
+    each_attempt(db,progress,[&](const Json &attempt,const Json &) {
+        const auto &result=attempt.at("result");
+        auto time=nonnegative_integer(result.at("completedAt"));
+        auto session=nonnegative_integer(attempt.at("session"));
+        for (auto &window : windows) {
+            if (time<window.from || time>=window.until) continue;
+            const auto &states=result.at("states");
+            for (size_t i=0;i<states.size();++i) {
+                auto id=nonnegative_integer(attempt.at("rows").at(i));
+                if (!applies(id)) continue;
+                const auto &state=states.at(i);
+                window.total.observe(session,id,state);
+                auto confidence=attempt.at("responses").at(i).value("confidence","");
+                if (confidence=="Guessing" || confidence=="Unsure" || confidence=="Certain")
+                    window.bins[confidence].observe(session,id,state);
+            }
+        }
+    },true);
+    Statement read(db,"SELECT id FROM question WHERE deleted=0 ORDER BY id");
+    size_t scanned=0;
+    while (read.row()) {
+        if (++scanned%1024==0) progress.report(scanned,0);
+        auto id=read.integer(0);
+        if (!applies(id)) continue;
+        for (auto &w : windows) {
+            ++w.total.active;
+            auto it=w.total.seen.find(id);
+            if (it!=w.total.seen.end() && it->second.grades) ++w.total.covered;
+        }
+    }
+    auto describe=[](Window &w) {
+        auto report=w.total.report();
+        report.erase("current");
+        report["active"]=w.total.active;
+        report["covered"]=w.total.covered;
+        report["coverage"]=w.total.active ? Json(double(w.total.covered)/w.total.active) : Json(nullptr);
+        int64_t grades=w.total.correct+w.total.wrong;
+        report["repeatShare"]=grades ? Json(report.at("repeatGrades").get<double>()/grades) : Json(nullptr);
+        for (auto name : {"Guessing","Unsure","Certain"}) {
+            auto bin=w.bins[name].report();
+            for (auto field : {"correct","wrong","graded","accuracy","uniqueGraded","uniquePresented"})
+                report["confidence"][name][field]=bin.at(field);
+        }
+        return report;
+    };
+    auto a=describe(windows[0]), b=describe(windows[1]);
+    Json change=Json::object();
+    for (auto name : {"accuracy","firstAccuracy","latestAccuracy","coverage","repeatShare"}) {
+        change[name]=a.at(name).is_null() || b.at(name).is_null() ? Json(nullptr) :
+            Json(b.at(name).get<double>()-a.at(name).get<double>());
+    }
+    for (auto name : {"graded","uniqueGraded","uniquePresented","covered","repeatGrades"})
+        change[name]=b.at(name).get<int64_t>()-a.at(name).get<int64_t>();
+    return {{"before",std::move(a)},{"after",std::move(b)},{"change",change}};
+}
 }

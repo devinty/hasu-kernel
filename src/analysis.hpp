@@ -23,4 +23,5 @@ Json planning(hasu_workspace &,const Json &,const Progress &,bool);
 Json start_plan(hasu_workspace &,const Json &,const Progress &);
 Json scoring(sqlite3 *,const Json &,const Progress &);
 Json hierarchy(sqlite3 *,const Json &,const Progress &,bool collapse=false);
+Json compare(sqlite3 *,const Json &,const Progress &);
 }

@@ -1605,12 +1605,14 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "exam.startPlan") return start_plan(workspace,request,progress);
     if (op == "exam.scoring") return scoring(db,request,progress);
     if (op == "workspace.health") return health(db,request,progress);
+    if (op == "learning.compare") return compare(db,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"learning.compare",1},
                               {"workspace.health",1},
                               {"exam.scoring",1},
                               {"exam.startPlan",1},

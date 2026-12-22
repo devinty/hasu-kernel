@@ -489,3 +489,16 @@ can still return STORAGE. Reprojection differences can reflect an older
 parser. The check makes no repairs, does not replay every historical
 marking rule, and cannot substitute for a verified backup or inspection
 of an unopened file.
+
+## Period comparison
+
+learning.compare requires before and after, each with nonnegative UTC ms
+from (inclusive) and until (exclusive), from less than until. Optional
+study restricts both periods to the set's current membership. Windows
+can overlap. First and latest use completion sequence, even under clock
+regression. Change is after minus before. Coverage divides currently
+active graded rows by active rows, repeatShare divides repeated grades by
+all grades. Null denominators propagate to changes. Each period provides
+explicit confidence counts for Guessing, Unsure and Certain. Missing
+confidence contributes only to general evidence. No significance or
+readiness estimate is inferred.
