@@ -40,6 +40,7 @@ inline int64_t nonnegative_integer(const Json &value) {
 Json parse_json(std::string_view input, bool strict = true, int limit = 256);
 Json parse_import(std::string input);
 Json project_context(const Json &source);
+std::string source_prompt(const Json &source);
 Json project_question(const Json &source);
 std::string kind(const Json &question);
 Json choices(const Json &question);

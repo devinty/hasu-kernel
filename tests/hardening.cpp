@@ -144,15 +144,21 @@ void import_parity() {
           {"prompt":"No key"}
         ]}]
     })";
+    CHECK(call(db.get(), "question.preview", nested) == Json::parse(
+        R"({"total":6,"eligible":4,"unresolved":2,"unresolvedIndices":[4,5]})"));
+    call(db.get(), "question.preview", nested, HASU_CANCELLED, cancel_last);
+    CHECK(call(db.get(), "question.list", "{}").empty());
     CHECK(call(db.get(), "question.import", nested).at("added") == 6);
     const auto lines = "\xef\xbb\xbf" R"({"prompt":"Truth","type":"true_false","answer":false}
 
 {"prompt":"Value","type":"numeric","solution":"-3.5","tolerance":0.125}
 {"prompt":"Manual","type":"essay","rubric":"Keep me"})";
+    CHECK(call(db.get(), "question.preview", lines).at("eligible") == 3);
     CHECK(call(db.get(), "question.import", lines).at("added") == 3);
     const auto csv = "\xef\xbb\xbfPrompt,Type,Correct,Answer,Options,Notes\r\n"
                      "\"A, \"\"word\"\"\r\n🌿\",fill_in_the_blank,,ÄPFEL,, keep  \r\n"
                      "CSV,choice,[1],,\"[\"\"x\"\",\"\"y\"\"]\",last  ";
+    CHECK(call(db.get(), "question.preview", csv).at("eligible") == 2);
     CHECK(call(db.get(), "question.import", csv).at("added") == 2);
     const auto exported = call(db.get(), "question.export", "{}");
     CHECK(exported.at("questions").at(9).at("Notes") == " keep  ");
@@ -193,8 +199,21 @@ void import_parity() {
              R"({"prompt":"","options":[{"label":"x","text":"nested"}]})",
              "{\"prompt\":\"one\"}\n{\"prompt\":", "Prompt,Type\r\nOK,fill\r\n,choice",
              "Prompt,prompt\nA,B", "Prompt,Type\nOK,fill\n\"open,choice", "Prompt\n\xff"})
+    {
+        call(db.get(), "question.preview", input, HASU_INVALID);
         call(db.get(), "question.import", input, HASU_INVALID);
+    }
     CHECK(call(db.get(), "question.export", "{}") == exported);
+    auto longBank = open(":memory:");
+    Json longRecord = {{"prompt",std::string(100000, 'q')},{"choices",{std::string(80000,'a'),"答"}},{"correct",1}};
+    Json repeated = Json::array({longRecord,longRecord});
+    CHECK(call(longBank.get(), "question.preview", repeated.dump()).at("eligible") == 2);
+    call(longBank.get(), "question.import", repeated.dump());
+    CHECK(call(longBank.get(), "question.export", "{}").at("questions") == repeated);
+    Json unresolved = Json::array();
+    for (int i = 0; i < 110; ++i) unresolved.push_back({{"prompt","Unresolved"}});
+    auto preview = call(db.get(), "question.preview", unresolved.dump());
+    CHECK(preview.at("unresolved") == 110 && preview.at("unresolvedIndices").size() == 100);
 }
 
 void boundaries() {

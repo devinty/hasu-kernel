@@ -301,10 +301,12 @@ void validate_question(const Json &question) {
     }
 }
 
-Json import_questions(sqlite3 *db, const Json &input, const Progress &progress) {
-    struct Row { Json original, projection, context; };
+Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, bool preview) {
+    // Borrow records from the parsed request and share their parent context.
+    using Context = std::shared_ptr<const Json>;
+    struct Row { const Json *original; Context context; };
     std::vector<Row> rows;
-    auto collect = [&](auto &&visit, const Json &node, const Json &context, int depth) -> void {
+    auto collect = [&](auto &&visit, const Json &node, const Context &context, int depth) -> void {
         require(depth < 128, "question collection nesting is too deep");
         require(node.is_array() || node.is_object(), "question collection contains a non-object");
         if (node.is_array()) {
@@ -312,54 +314,88 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress) 
                 visit(visit, child, context, depth + 1);
             return;
         }
-        auto projection = project_question(node);
-        auto inherited = Json::object();
-        if (projection.is_null()) {
-            auto fields = project_context(node);
-            for (const auto *field : {"exam", "section", "topic", "scenario"}) {
-                if (fields.at(field) != "")
-                    inherited[field] = fields.at(field);
-                else if (context.contains(field))
-                    inherited[field] = context.at(field);
-            }
-            if (node.contains("questions")) {
-                visit(visit, node.at("questions"), inherited, depth + 1);
-            } else {
-                bool collection = false;
-                for (const auto &child : node) {
-                    if (child.is_object() || child.is_array()) {
-                        collection = true;
-                        visit(visit, child, inherited, depth + 1);
-                    }
-                }
-                require(collection, "expected a question or collection");
-            }
+        if (!source_prompt(node).empty()) {
+            rows.push_back({&node, context});
+            if (rows.size() % 256 == 0) progress.report(0, 0);
             return;
         }
-        for (const auto *field : {"exam", "section", "topic", "scenario"}) {
-            if (projection.at(field) == "" && context.contains(field)) {
-                projection[field] = context.at(field);
-                inherited[field] = context.at(field);
+        auto fields = project_context(node);
+        for (const auto &[field, value] : context->items())
+            if (fields.at(field) == "") fields[field] = value;
+        Context inherited = std::make_shared<Json>(std::move(fields));
+        if (node.contains("questions")) {
+            visit(visit, node.at("questions"), inherited, depth + 1);
+        } else {
+            bool collection = false;
+            for (const auto &child : node) {
+                if (child.is_object() || child.is_array()) {
+                    collection = true;
+                    visit(visit, child, inherited, depth + 1);
+                }
             }
+            require(collection, "expected a question or collection");
         }
-        rows.push_back({node, std::move(projection), std::move(inherited)});
     };
     progress.report(0, 0);
-    collect(collect, input, Json::object(), 0);
+    collect(collect, input, std::make_shared<Json>(Json::object()), 0);
     require(!rows.empty(), "expected a nonempty question bank");
     Statement insert(db, "INSERT INTO question(payload,projection,context) VALUES(?,?,?)");
     progress.report(0, rows.size());
-    size_t added = 0;
+    size_t done = 0, available = 0;
+    Json unresolved = Json::array();
     for (const auto &row : rows) {
-        validate_question(row.projection);
-        insert.bind(1, row.original.dump());
-        insert.bind(2, row.projection.dump());
-        insert.bind(3, row.context.dump());
-        insert.row();
-        insert.reset();
-        progress.report(++added, rows.size());
+        auto projection = project_question(*row.original);
+        auto inherited = Json::object();
+        for (const auto &[field, value] : row.context->items()) {
+            if (projection.at(field) == "" && value != "") {
+                projection[field] = value;
+                inherited[field] = value;
+            }
+        }
+        validate_question(projection);
+        // Serialization also validates UTF-8 from CSV cells during preflight.
+        auto payload = row.original->dump();
+        if (preview) {
+            if (eligible(projection)) ++available;
+            else if (unresolved.size() < 100) unresolved.push_back(done);
+        } else {
+            insert.bind(1, payload);
+            insert.bind(2, projection.dump());
+            insert.bind(3, inherited.dump());
+            insert.row();
+            insert.reset();
+        }
+        progress.report(++done, rows.size());
     }
-    return {{"added", added}};
+    if (preview)
+        return {{"total", done}, {"eligible", available}, {"unresolved", done - available},
+                {"unresolvedIndices", unresolved}};
+    return {{"added", done}};
+}
+
+std::string export_questions(sqlite3 *db, const Progress &progress) {
+    Statement count(db, "SELECT count(*) FROM question WHERE deleted=0");
+    count.row();
+    auto total = count.integer(0);
+    Statement read(db, "SELECT payload,context FROM question WHERE deleted=0 ORDER BY id");
+    std::string output = R"({"questions":[)";
+    uint64_t done = 0;
+    progress.report(0, total);
+    while (read.row()) {
+        auto original = read.json(0);
+        auto context = read.json(1);
+        if (done) output += ',';
+        if (context.empty()) {
+            output += original.dump();
+        } else {
+            context["questions"] = Json::array();
+            context["questions"].push_back(std::move(original));
+            output += context.dump();
+        }
+        progress.report(++done, total);
+    }
+    output += "]}";
+    return output;
 }
 
 bool matches(const Json &question, const Json &filter, const char *field) {
@@ -1140,30 +1176,10 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
                              "ORDER BY json_extract(result,'$.completedAt') DESC,completion_order DESC LIMIT 1");
         return {{"questionCount", count.integer(0)}, {"lastResult", latest.row() ? latest.json(0) : Json(nullptr)}};
     }
-    if (op == "question.import")
-        return import_questions(db, request, progress);
+    if (op == "question.import" || op == "question.preview")
+        return import_questions(db, request, progress, op == "question.preview");
     if (op == "question.list")
         return read_bank(db, progress, false, [](const Json &) { return true; });
-    if (op == "question.export") {
-        Statement count(db, "SELECT count(*) FROM question WHERE deleted=0");
-        count.row();
-        auto total = count.integer(0);
-        Statement read(db, "SELECT payload,context FROM question WHERE deleted=0 ORDER BY id");
-        Json objects = Json::array();
-        progress.report(0, total);
-        while (read.row()) {
-            auto original = read.json(0);
-            auto context = read.json(1);
-            if (context.empty()) {
-                objects.push_back(std::move(original));
-            } else {
-                context["questions"] = Json::array({std::move(original)});
-                objects.push_back(std::move(context));
-            }
-            progress.report(objects.size(), total);
-        }
-        return {{"questions", objects}};
-    }
     if (op == "profile.save") {
         auto id = request.at("id").get<std::string>();
         require(id.find_first_not_of(" \t\r\n") != std::string::npos, "profile id cannot be empty");
@@ -1320,7 +1336,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
     return boundary(error, [&] {
         require(workspace && operation && request_json && response_json && response_json != error, "invalid call arguments");
         const std::string_view op(operation);
-        const auto input = op == "question.import" ? parse_import(request_json) : parse_json(request_json);
+        const auto input = (op == "question.import" || op == "question.preview") ? parse_import(request_json) : parse_json(request_json);
         const bool write = op == "study.create" || op == "study.replace" || op == "study.remove" ||
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
@@ -1328,7 +1344,9 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
                            op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
-        auto output = dispatch(*workspace, op, input, {callback, context}).dump();
+        Progress progress{callback, context};
+        auto output = op == "question.export" ? export_questions(workspace->db, progress)
+                                               : dispatch(*workspace, op, input, progress).dump();
         std::unique_ptr<char, decltype(&std::free)> buffer(duplicate(output.c_str()), &std::free);
         if (!buffer)
             throw std::bad_alloc();

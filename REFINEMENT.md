@@ -123,3 +123,40 @@ both after and token. A new handle always starts a new read.
   Legacy study.save/delete remain unconditional. Use these guarded operations
   for all editors. A bookmark list is an ordinary set. Profile settings,
   ordered memberships, open snapshots and completed results remain separate.
+
+## Import preview
+
+Send the exact original UTF-8 bytes to `question.preview`, then to
+question.import only after confirmation. For example
+`[{"prompt":"Unkeyed"},{"prompt":"Explain","type":"essay"}]` →
+`{"total":2,"eligible":1,"unresolved":1,"unresolvedIndices":[0]}`.
+No writes, reservations or duplicate suppression. Eligibility means usable
+for selection, including descriptive items. The array contains at most
+the first 100 zero-based flattened source positions excluded from exams.
+Invalid input fails the whole call, with the same validation and error text
+as import. Progress polls with unknown total during collection, then reports
+each record against the full count. Cancellation discards all work. Both
+paths parse the full request, borrow records and project one item at a time.
+
+Supported input is one JSON record, arrays, nested collections, JSON Lines
+with one object per nonblank line or comma CSV with a header and equal-width
+rows. UTF-8 BOM and surrounding Markdown fences are accepted. CSV supports
+quoted commas, doubled quotes, CRLF, multiline values and empty cells. Blank
+rows are ignored. Duplicate normalized headers, malformed quoting, invalid
+UTF-8, duplicate JSON keys, invalid collection members, unsupported response
+types and negative numeric tolerance fail. Duplicate records and IDs append.
+CSV cells remain strings. JSON-encoded choice lists and dictionaries are
+interpreted in source order. Preserve raw JSON key order across transfers.
+
+Use questions arrays with exam, domain/section, module/topic and scenario
+wrappers. Prompt aliases include question, questionText, questionBody, stem,
+statement and text. Choices include options, alternatives, answers, responses,
+answerChoices and answerOptions. Answer fields include correct, explicit
+index aliases, answer, key and solution. The exact precedence is in
+src/import.cpp. Missing or ambiguous keys may remain unresolved. Nonnumeric
+optional marks or tolerance may remain source-only under legacy projection
+rules. Review imported material before use. A bank has no enforced envelope
+version. Unknown record metadata is kept, arbitrary wrapper metadata is
+not part of portable export. Only fancy.ai-exam-profile schema 1 is supported
+for portable profiles. Binary documents, spreadsheets, XML and arbitrary
+legacy workspaces have no import contract.

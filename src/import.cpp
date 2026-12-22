@@ -272,18 +272,24 @@ Json project_context(const Json &source) {
     };
 }
 
-Json project_question(const Json &source) {
+std::string source_prompt(const Json &source) {
     auto prompt = text(field(source, {"prompt", "question", "questiontext", "questionbody", "stem", "statement"}));
     // A collection's generic text can be a heading, not a question.
     if (trim(prompt).empty() && source.contains("questions"))
-        return nullptr;
+        return {};
     if (trim(prompt).empty())
         prompt = text(field(source, {"text"}));
     if (trim(prompt).empty()) {
         // Never recurse into option objects as if they were independent questions.
         require(option_field(source).is_null(), "missing question prompt");
-        return nullptr;
+        return {};
     }
+    return prompt;
+}
+
+Json project_question(const Json &source) {
+    auto prompt = source_prompt(source);
+    if (prompt.empty()) return nullptr;
     auto item = project_context(source);
     item["prompt"] = prompt;
     item["rubric"] = text(field(source, {"rubric"}));
