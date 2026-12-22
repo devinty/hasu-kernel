@@ -304,5 +304,16 @@ class Contract(unittest.TestCase):
         self.fails(6,"exam.maximum",settings=settings,token=preview["token"])
 
 
+    def test_lexical(self):
+        prompt="enable tcp port 443 on the local test interface"
+        self.call("question.import",questions=[dict(prompt=p,type="fill",answer=str(i)) for i,p in enumerate(
+            [prompt,"not "+prompt,prompt.replace("443","444"),"ignore"])])
+        page=self.call("question.similar",row=1,limit=1)
+        self.assertEqual(page["matches"][0]["score"],0.9)
+        self.assertTrue(page["matches"][0]["requiresReview"])
+        self.assertEqual(self.call("question.similar",row=1,after=page["next"])["matches"][0]["row"],3)
+        self.assertEqual(self.call("question.duplicates")["groups"],[])
+
+
 if __name__ == "__main__":
     unittest.main()

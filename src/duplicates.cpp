@@ -96,4 +96,57 @@ Json duplicates(sqlite3 *db, const Json &request, const Progress &progress) {
     }
     return {{"category",category},{"groups",std::move(groups)},{"next",next}};
 }
+
+namespace {
+std::set<std::string> tokens(const std::string &prompt) {
+    std::set<std::string> result;
+    size_t pos=0;
+    while ((pos=prompt.find_first_not_of(" \t\n\r",pos))!=prompt.npos) {
+        auto end=prompt.find_first_of(" \t\n\r",pos);
+        result.insert(prompt.substr(pos,end-pos));
+        if (end==prompt.npos) break;
+        pos=end;
+    }
+    return result;
+}
+}
+
+Json similar(sqlite3 *db,const Json &request,const Progress &progress) {
+    auto id=nonnegative_integer(request.at("row"));
+    auto after=nonnegative_integer(request.value("after",Json(0)));
+    auto percent=bounded_integer(request.value("percent",Json(80)),50,100);
+    size_t limit=bounded_integer(request.value("limit",Json(20)),1,100);
+    Statement target(db,"SELECT projection FROM question WHERE id=? AND deleted=0");
+    target.bind(1,id);
+    if (!target.row()) throw Failure(HASU_NOT_FOUND,"unknown active target");
+    auto item=target.json(0);
+    auto prompt=item.at("prompt").get<std::string>();
+    require(prompt.size()<=16384,"target prompt too long");
+    auto reference=tokens(prompt);
+    Statement read(db,"SELECT id,projection FROM question WHERE deleted=0 AND id>? AND id<>? ORDER BY id LIMIT 4097");
+    read.bind(1,after);
+    read.bind(2,id);
+    Json matches=Json::array(), next=nullptr;
+    size_t scanned=0,oversized=0;
+    progress.report(0,0);
+    while (read.row()) {
+        if (scanned==4096 || matches.size()==limit) { next=after; break; }
+        after=read.integer(0);
+        auto other=read.json(1);
+        progress.report(++scanned,0);
+        if (kind(other)!=kind(item)) continue;
+        auto text=other.at("prompt").get<std::string>();
+        if (text.size()>16384) { ++oversized; continue; }
+        if (text==prompt) continue;
+        auto candidate=tokens(text);
+        size_t common=0;
+        for (const auto &term : candidate) common+=reference.contains(term);
+        auto combined=candidate.size()+reference.size()-common;
+        if (combined && 100*common>=static_cast<size_t>(percent)*combined)
+            matches.push_back({{"row",after},{"shared",common},{"union",combined},
+                {"score",double(common)/combined},{"choicesDiffer",choices(item)!=choices(other)},
+                {"keysDiffer",key(item)!=key(other)},{"requiresReview",true}});
+    }
+    return {{"matches",matches},{"scanned",scanned},{"oversized",oversized},{"next",next}};
+}
 }

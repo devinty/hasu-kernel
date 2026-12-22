@@ -49,3 +49,4 @@ Verified scoring replay, partial penalties, blank denominators and revision-link
 Health detected five seeded defects without writes. Debug CTest 3/3, 12 advanced tests and cross-binary process harness passed.
 Window comparison and explicit confidence calibration passed timestamp ties, clock regression and unspecified confidence checks.
 Bounded quota conservation and shortages passed 300 generated cases. Cross-exam constraints and guarded maximum preview tested.
+Lexical comparison passed numeric and negation fixtures. Next process interruption and backup tests.

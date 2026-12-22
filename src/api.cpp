@@ -1614,12 +1614,14 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "workspace.health") return health(db,request,progress);
     if (op == "learning.compare") return compare(db,request,progress);
     if (op == "blueprint.bounded") return bounded_quotas(request,progress);
+    if (op == "question.similar") return similar(db,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
                 {"features", {{"kernel.capabilities",1},
+                              {"question.similar",1},
                               {"blueprint.bounded",1},
                               {"learning.compare",1},
                               {"workspace.health",1},

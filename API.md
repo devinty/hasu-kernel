@@ -517,3 +517,15 @@ They do not let the matcher relax quotas after seeing the bank.
 On exam.maximumPreview request guarded true for a handle generation
 token, then pass token alongside unchanged settings to exam.maximum.
 An intervening write conflicts. The token checks generation, not settings.
+
+## Local lexical suggestions
+
+question.similar requires an active row and optionally after (default 0),
+limit (1–100, default 20) and percent (50–100, default 80). It scans
+up to 4096 other active rows in ascending order per call and returns
+next as the next after value, or null. Compare distinct, same-type prompt
+strings by Jaccard overlap of case-sensitive whitespace-separated tokens.
+Target prompt maximum is 16384 UTF-8 bytes. Longer candidates are skipped
+and counted. Choices and raw resolved key differences are flags only.
+Numbers and negation remain tokens. A high score can still indicate
+opposite meanings. No suggestions enter grouping or grading.
