@@ -4,9 +4,11 @@ Release 0.1.0-alpha.1 uses ABI 1. Call hasu_abi_version before using the library
 
 hasu_open takes a NUL-terminated UTF-8 filesystem path or :memory:. Close a successfully opened handle once with hasu_close. Null close/free is allowed. Clients serialize calls sharing one handle and ensure no call is in flight during close. Separate handles can run on separate threads. SQLite transactions serialize writers to the same database with a five-second lock wait.
 
-hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON, and question.import additionally accepts JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions.
+hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON. Both question.import and question.preview also accept JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions. Diagnostic text is for troubleshooting and can change. JSON library errors are mapped to bounded messages without echoing request tokens. A failure never transfers a successful response. Do not log private records.
 
-The optional progress callback runs synchronously on the calling thread and receives completed and total work. Zero total means the amount is unknown. Returning nonzero cancels and rolls back changes. Callbacks must return normally, retain their context until the call returns and avoid re-entering the kernel. Import checks before collecting records and during insertion. Listing, export, selection, history, duplicate lookup and analytics check during database reads. Parsing and downstream computation currently have no per-step cancellation.
+Handles are owned by callers. There is no internal worker queue or asynchronous close. A consumer can run a call on its own worker and let the callback read a thread-safe stop flag. Wait for return, release callback state and close only after the last call. Never destroy the handle from another thread during a call. No callbacks occur after return. The return status is the sole completion notification. Calling a function on a freed pointer is unsupported.
+
+The optional progress callback runs synchronously on the calling thread and receives completed and total work. Zero total means the amount is unknown. Returning nonzero cancels and rolls back changes. Callbacks must return normally, retain their context until the call returns and avoid re-entering the kernel. Import and preview poll before parsing, between groups of parser events, during collection and per record. Listing, export, selection, history, duplicate lookup and analytics check during database reads. A single token, scoring, lock waits and final result copying can delay cancellation. Some callbacks execute inside SQLite transactions. Do not wait on another workspace operation from a callback.
 
 | Operation | Request and response |
 | --- | --- |
@@ -29,6 +31,56 @@ Each response object accepts selection, optional checked, optional grade and opt
 Marking supports correct, wrong as a nonnegative deduction, and blank. With profileScoring, it also supports partial, selectionPenalty and domains. Results include correct, wrong, blank, pending, total, gradable, points, maxPoints, penalty, partialPoints, ordered sections and states, and completedAt in UTC epoch milliseconds.
 
 Accept additive response fields. ABI 1 preserves symbols, statuses, ownership and existing operation semantics. Breaking binary changes require a new ABI and shared-library major. Breaking payload changes require distinct versioned operations or an explicit contract version. Coordinate changes with Desktop before merging and update its dependency pin and integration test.
+
+## Source and assessment integrity
+
+- Record preservation is semantic. JSON object names, string contents,
+  unknown record fields, arrays, dictionary order and supported inherited
+  context survive normal export and re-import. Formatting, escape spelling,
+  numeric spelling, wrappers outside the supported context, CSV dialect and
+  original file bytes do not. Source IDs are data. Duplicate IDs and records
+  can coexist. Rows are local database identities, independent of page indices.
+  Session answers align by snapshot position. Re-import allocates new rows.
+- JSON integers in documents must fit signed 64-bit for negative values
+  or unsigned 64-bit for nonnegative values. Use strings for larger IDs.
+  Overflowing integer tokens now fail atomically instead of rounding to
+  floating point. Decimal and exponent values have finite double precision.
+  Parser depth limits still apply. There is no guarantee that arbitrary
+  input sizes fit RAM, SQLite limits or a single C response. Invalid documents, missing prompts on records, unsupported types and negative numeric tolerances abort the full import. Valid incomplete questions with missing keys are retained. The API has no partial-import mode.
+- Explicit index aliases take zero-based integers or decimal index strings.
+  Resolution tries index aliases, correct, answer aliases and answer-text
+  aliases in that order. Missing, null, blank and empty-array candidates
+  can fall through. A populated unresolved key blocks fallback to another
+  family or option flags. Full option literals take precedence over splitting
+  lists. Empty list components and ambiguous matches stay unresolved.
+  Repeated resolved key indices collapse. Duplicate selections are invalid.
+- Choice and true/false require a nonempty resolved key referencing nonempty
+  option text. Fill needs nonblank alternatives. Mixed malformed alternatives
+  and a supplied nonnumeric numerical tolerance make a new projection
+  ineligible. A negative numeric tolerance fails validation. Numerical keys
+  must parse to finite numbers. Descriptive questions require no key. Missing
+  classification alone does not exclude a question. Use question.preview
+  for unresolved import positions and the optional [stored eligibility
+  filter](REFINEMENT.md#eligibility-filter) for persisted items.
+- These projection changes apply at import or revision. Existing projections
+  are not regenerated. The nonblank fill eligibility check also applies
+  when selecting existing items. An old projection created by alias fallback
+  can still differ from a fresh import. Review and explicitly revise suspect
+  records. Open and completed snapshots keep their keys.
+- Choice equality compares the full index set. Order is ignored. Numerical
+  answers use absolute tolerance, default 0.000001. Zero compares parsed
+  doubles exactly. Fill trims Unicode whitespace and BOM and lowercases
+  with ICU root locale, without canonical normalization. This is separate
+  from browse case folding. Descriptive answers with text and no recognized
+  manual grade remain pending. Checked empty responses count as wrong.
+- Scoring uses raw double values without percentage conversion or display
+  rounding. Wrong deductions are positive amounts. Item negativeMark can
+  override the general deduction. Profile scoring enables domain rules,
+  positive item maxMarks and opt-in multi-answer partial credit. Partial
+  credit remains a wrong state and adds max(0, available × hits / key size
+  − extra selections × selectionPenalty). Pending and blank descriptive
+  answers are excluded from gradable and maxPoints. A zero score is valid.
+  For accuracy and coverage denominators see [evidence](REFINEMENT.md#evidence-and-workload).
 
 ## Integration candidate clarifications
 
@@ -142,3 +194,5 @@ include hidden members. Concurrent set saves use last writer wins.
   appear. Use exam.practice for eligible rows, then exam.review for feedback.
   Call review.record for each explicit learner rating and refresh the queue.
   Reading or completing an exam never advances a schedule.
+
+See [engine refinements](REFINEMENT.md) for separate integration guidance and opt-in operations.

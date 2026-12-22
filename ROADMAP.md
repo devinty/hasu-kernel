@@ -1,36 +1,66 @@
-# Desktop workflow audit
+# Desktop handoff and engine backlog
 
-The [Desktop integration baseline](https://github.com/devinty/hasu/blob/main/INTEGRATION.md)
-pins Kernel 9af531c. Its bank adapter loads every original record. The release
-candidate lacks mutation, set membership, due retrieval and historical item
-review. [API.md](API.md#desktop-workflow-candidate) describes the proposed
-worker contracts. Priorities reflect how often a missing operation blocks an
-entire task and how much user data is at risk.
+Desktop's integration target remains **d88ea14db58c57c1a82daa4aadc81b6a58b79e07**.
+Keep its [workflow contracts](API.md#desktop-workflow-candidate) as the
+baseline. The [refinement contracts](REFINEMENT.md) are an independent
+candidate on refinement/engine-integrity. No Desktop or Motion pin change
+is part of this work. Do not infer capabilities from the unchanged ABI or
+alpha release string.
 
-| Priority | Workflow and limitation | Candidate change | Remaining gap |
-| --- | --- | --- | --- |
-| P0 | Correct errors without losing source metadata or changing past scores | Revision checks, preserved context, undo through revision history, reversible removal | Bulk editing and field-level diagnostics |
-| P0 | Find questions without loading the bank | Cursor pages, indexed classification and prefix filters, literal substring and set filters | Unicode search across choices and explanations, facet counts |
-| P0 | Reuse a curated selection independently of a scoring profile | Named ordered sets and exact-row practice | Concurrent set edit detection, folders and dynamic sets |
-| P0 | Understand a score and retry mistakes after the bank changes | Completed snapshot review and ordered retry using current content | Explanation snapshots and audited manual grading of pending answers |
-| P1 | Browse past attempts and compare weak areas | Bounded recent results and time-windowed snapshot breakdowns | Analytics and adaptive ranking still scan history. Measure before caching |
-| P1 | Study scheduled material without tracking due dates in Desktop | Indexed due queue and explicit SM-2 ratings | New-card budgets, postponement and handling stale ratings across devices |
-| P1 | Configure a reproducible exam | Exact-row practice complements existing quotas, profiles and marking | Greedy overlapping groups can underfill. Add availability previews, seeded selection, checkpoints and timing with parity fixtures |
-| P1 | Keep large workspaces responsive | Paged bank and history reads, direct row lookups | Full export, duplicate lookup and grouped selection still materialize large data. Measure latency, peak memory and migration time on representative banks |
+## Hardening candidate after f7ad111
 
-## Desktop review before merge
+The tested engine commit is `634caee4a510692139b229114ec0b164a6844369`.
+The published branch tip adds documentation. ABI 1 and schema 4 still apply.
+Keep the reviewed Desktop pin until cross-repository acceptance. There is no
+required change to C declarations, releases of buffers or existing calls.
+Adopt the optional eligible filter only on a verified build. Older versions
+ignore it. Compare unresolved records in import preview, preserve large
+external IDs as strings and handle cancellation during parsing. Consume
+status codes rather than matching error text. Review [source and grading
+rules](API.md#source-and-assessment-integrity) and [verification](VERIFICATION.md)
+before rollout.
 
-1. Establish a green baseline on Desktop's existing immutable dependency pin.
-   Test this branch via HASU_KERNEL_SOURCE with an isolated copy of a workspace.
-   Older kernels reject upgraded files. Keep a closed backup.
-2. Keep the ABI check and serialized KernelWorker lifecycle. Probe question.page
-   on an empty workspace before enabling the browser. HASU_NOT_FOUND means
-   legacy browsing. The separate schema 3 branch also offers paging, so
-   verify study.list and attempt.page independently. Never emulate writes.
-3. Exercise paging, cancelled edits, stale revisions from another handle,
-   delete and restore, set order, open-session answer isolation, retry,
-   date boundaries and due refresh across restart. Reject stale job results.
-   Confirm Desktop preserves ordered choice dictionaries and unknown fields.
-4. Review statuses, callback behavior and migration with Desktop. Pin the
-   reviewed immutable commit only after owner approval and integration tests.
-   Keep full workspace interchange and verified restore as a separate project.
+## P0 integration gates
+
+| Step | Desktop action | Acceptance case |
+| --- | --- | --- |
+| 1 | Confirm the pinned baseline. Use HASU_KERNEL_SOURCE with an isolated copy for candidate tests. Keep one worker per serialized handle. | C ABI 1 check, original import, scoring, ownership, callback cancellation and restart tests remain green |
+| 2 | Before normal open, use a temporary memory handle and [inspect and backup](REFINEMENT.md#protect-a-workspace-before-opening). | Unknown format or failed copy never triggers automatic open. A restored copy contains history, profiles, schedules, links and open sessions. Confirm schema before migration |
+| 3 | Add import preview, Unicode browse, facets and field patches. Keep question.page for indexed prompt prefixes. | Preserve ordered dictionaries, source IDs, unknown fields and inherited labels. Restart cursors after changes. Surface conflicts to the editor. Verify trash, undo and cancellation |
+| 4 | Fetch study.read before editing. Use guarded create/replace/remove. Keep profile settings separate. | Two handles cannot overwrite the same stale selection. Empty sets survive. Deleted members can be located and restored. Removing a set leaves questions intact |
+| 5 | Preview allocation before starting. List open IDs, resume the selected session, checkpoint full drafts and finish the matching revision. | A restart after bank edits restores the original order and choices, elapsed time and answers. No keys appear in learner questions. A stale save or duplicate submit conflicts |
+| 6 | Render exam.review from stored results and snapshot items. Offer separate retries for wrong and blank rows via exam.practice. | Prior scores stay fixed. Retrying uses current eligible content. Skipped flags survive review. Pending essays remain ungraded |
+
+Use a reviewed immutable commit after cross-repository testing and owner
+approval. Keep the existing dependency if the candidate operations are
+unavailable. HASU_NOT_FOUND for a missing record alone cannot diagnose an
+unsupported operation. A safe probe on an empty workspace is exam.open with
+an empty object. Keep all calls off the presentation thread and discard stale
+job results. Never write the workspace from a frontend.
+
+## P1 integration and remaining work
+
+- Use exam.drawPreview and exam.draw for seeded selection and unseen-only
+  practice. Show allocation shortfalls in group order. Greedy overlapping
+  quotas can still fail despite another feasible assignment. A global solver
+  would require a separately specified selection policy and parity tests.
+- Show learning.evidence alongside time-windowed learning.breakdown. Identify
+  weak and strong topics through counts and explicit learner-selected criteria.
+  Use review.workload and review.due to plan practice. No new-card budget,
+  automated recommendations, stale-rating protection or predicted score.
+- Enforced deadlines need pause, clock-change, offline and accommodation
+  rules. Current elapsed time is client supplied. Manual grading after
+  submission needs an append-only decision history, conflict rules and a
+  policy for reporting revised results. Original pending attempts are immutable.
+- Bulk writes need a transaction-wide selection snapshot and per-row
+  conflict reporting. Keep edits single-row until cancellation and undo for
+  the entire batch are defined. Also pending are dynamic sets, folders,
+  explanation snapshots and structured field-by-field validation diagnostics.
+- Benchmark long histories before materializing aggregates. Current analytics
+  scans completed attempts. Adaptive selection retains matching
+  candidates. Unicode search scans candidates. Import parsing and full output
+  buffers remain proportional to input or output size. See [measurements](BENCHMARKS.md).
+- Exercise crash recovery under real filesystem failures, backup restore on
+  supported target platforms and compatibility with authorized legacy files.
+  Synthetic fixtures do not establish portability or resilience to every
+  source of corruption. Keep full cross-version interchange separate.

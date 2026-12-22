@@ -23,8 +23,11 @@ checks parallel array lengths before indexing. Analytics retains counters
 per question and processes one attempt at a time.
 
 Ordinary selection stops after enough eligible rows pass the filters.
-Grouped and adaptive exams retain all matching candidates. Group allocation
-is greedy in request order, so overlapping filters can exhaust a later group.
+Ordinary and seeded grouped selection assign each candidate to the first
+matching group with remaining capacity. This preserves greedy request order.
+Flattening groups in request order preserves item order within each group.
+Overlapping filters can still exhaust a later group. Preview stores counts.
+Adaptive selection retains candidates to apply its stable ranking first.
 Listing, export and full history still construct entire responses in memory.
 Question export omits profiles, sessions, reviews and concept links. Use a
 consistent SQLite backup before upgrades and retain the original until validation.
@@ -36,3 +39,63 @@ bank excludes tombstones. Study sets hold bounded ordered row arrays and
 retain references during reversible removal. Review due dates use an
 expression index. Schema upgrades build indexes inside the opening transaction,
 which may take time and additional disk space without progress callbacks.
+
+## Refinement candidate
+
+Normal opens use a writable SQLite connection. Inspection uses a separate
+read-only connection and never invokes initialization. Backup pins a read
+transaction, copies SQLite pages and checks the copy before
+publishing a new file. Legacy migration validates foreign keys and JSON
+structure with the normal stored-record parser in the same transaction as DDL. Current-schema opens only resolve
+columns. A preflight result is advisory and does not lock the source for
+a later call.
+
+Optional checkpoint state lives inside the open session snapshot. The
+original items, row order and marking remain fixed. A checkpoint validates
+the same response shapes used by scoring and increments a draft revision
+under the write lock. Guarded completion uses the saved responses. The
+canonical completed result and responses retain their existing columns.
+There is no parallel results store. Evidence reads those columns, using
+submission sequence for first/latest and timestamps for window membership.
+
+Study and browse tokens combine a per-handle random identifier, SQLite
+data_version for other writers and total_changes for local writes. A set
+token also includes its ID. Tokens expire on reopening and can conflict
+conservatively. Row revision checks remain persistent. No new schema,
+trigger or synchronization service is required.
+
+Import keeps the parsed request and an ordered list of references sharing
+inherited context. Projection, validation and insertion run per record.
+Export validates and serializes one row at a time into a growing malloc-owned
+buffer. The same buffer transfers to the caller after commit. Bulk input parsing and final output copies are still unbounded in
+file size. Seeded draws shuffle identifiers lazily and fetch projections by
+primary key. Full Unicode case folding runs in a connection-local ICU
+function registered for direct use only. SQLite progress polling makes
+long filtered scans cancellable even when no rows match.
+
+
+## Implementation boundaries and concurrency
+
+| Responsibility | Owner |
+| --- | --- |
+| ABI, workspace lifetime, SQLite statements, transactions, migrations, queries and operation dispatch | src/api.cpp |
+| Document parsing, source aliases, inherited context and scoring projection | src/import.cpp |
+| Eligibility, response validation, scoring, quotas and scheduling | src/engine.cpp |
+| Internal JSON, failure, callback and integer helpers | src/engine.hpp |
+| Independent workflow scheduling and shutdown | Consumer |
+
+Each connection enables and checks foreign keys and uses a five-second
+busy timeout. Kernel retains SQLite journaling and synchronization defaults.
+The library assumes a thread-capable SQLite build. Separate handles may
+run concurrently. Writers acquire BEGIN IMMEDIATE. No callback may re-enter
+Kernel. Parsing polls take place before the transaction. A callback during a
+write holds the transaction open. The busy timeout is not a shutdown timer.
+
+Question projections are derived separately from preserved records. The
+stored eligibility SQL predicate delegates to the examination predicate,
+avoiding duplicated policy or a cache. Selection uses row order, explicit
+practice order or per-call seeded draws. System time stamps completion.
+The unique sequence breaks ties. No global random sequence controls draws.
+Only the connection nonce uses SQLite randomness. API dispatch still owns
+the transaction boundary for all operations. No additional repository or
+service layer participates in persistence.
