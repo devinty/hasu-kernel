@@ -349,7 +349,62 @@ void validate_question(const Json &question) {
     }
 }
 
-Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, bool preview) {
+struct Inspection {
+    std::string format = "unknown";
+    Json findings = Json::array();
+    size_t total = 0, errors = 0, retained = 0;
+    std::set<std::string> ids, delivered;
+
+    void add(const char *code, Json index, const char *field, bool fatal = false) {
+        ++total;
+        errors += fatal;
+        if (findings.size() < 100)
+            findings.push_back({{"code",code},{"index",index},{"field",field},
+                                {"severity",fatal ? "error" : "warning"}});
+    }
+
+    void check(size_t index, const Json &source, const Json &item) {
+        auto remember = [&](auto &keys, std::string value, const char *code, const char *field) {
+            if (keys.contains(value)) add(code,index,field);
+            else if (value.size() + 64 <= 16777216 - retained) {
+                retained += value.size() + 64;
+                keys.insert(std::move(value));
+            } else add("comparisonLimit",index,field);
+        };
+        if (source.contains("id") && !source.at("id").is_null())
+            remember(ids,source.at("id").dump(),"duplicateId","id");
+        remember(delivered,item.dump(),"duplicateProjection","projection");
+        for (auto field : {"exam","section","topic"})
+            if (item.at(field) == "") add("missingClassification",index,field);
+        std::set<std::string> labels;
+        for (const auto &label : item.at("choices"))
+            if (!labels.insert(label.get<std::string>()).second) {
+                add("duplicateLabel",index,"choices");
+                break;
+            }
+        int aliases = 0;
+        for (auto field : {"answer","correct","correctAnswer","solution","key","correctIndex","correctIndices"})
+            if (source.contains(field) && !source.at(field).is_null()) ++aliases;
+        if (aliases > 1) add("multipleAnswerFields",index,"correct");
+        if (!eligible(item)) {
+            if (kind(item) == "numerical" && source.contains("tolerance") && !item.contains("tolerance"))
+                add("unparsedTolerance",index,"tolerance");
+            add(!aliases ? "unresolvedKey" : kind(item) == "numerical" ? "invalidNumber" :
+                "invalidAnswer", index,"correct");
+        }
+    }
+
+    Json result(Json counts) const {
+        counts["format"] = format;
+        counts["diagnostics"] = findings;
+        counts["diagnosticCount"] = total;
+        counts["errors"] = errors;
+        counts["truncated"] = total > findings.size();
+        return counts;
+    }
+};
+
+Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, bool preview, Inspection *inspection = nullptr) {
     // Borrow records from the parsed request and share their parent context.
     using Context = std::shared_ptr<const Json>;
     struct Row { const Json *original; Context context; };
@@ -400,7 +455,19 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
                 inherited[field] = value;
             }
         }
-        validate_question(projection);
+        if (inspection) {
+            try {
+                validate_question(projection);
+            } catch (const Failure &failure) {
+                if (failure.status != HASU_INVALID) throw;
+                bool tolerance = std::string_view(failure.what()) == "invalid tolerance";
+                inspection->add(tolerance ? "invalidTolerance" : "unsupportedType",done,
+                                tolerance ? "tolerance" : "type",true);
+                progress.report(++done,rows.size());
+                continue;
+            }
+            inspection->check(done,*row.original,projection);
+        } else validate_question(projection);
         // Serialization also validates UTF-8 from CSV cells during preflight.
         auto payload = row.original->dump();
         if (preview) {
@@ -419,6 +486,27 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
         return {{"total", done}, {"eligible", available}, {"unresolved", done - available},
                 {"unresolvedIndices", unresolved}};
     return {{"added", done}};
+}
+
+Json inspect_import(sqlite3 *db, const char *input, const Progress &progress) {
+    Inspection inspection;
+    progress.report(0,0);
+    try {
+        if (std::strlen(input) > 64 * 1024 * 1024)
+            inspection.add("inputLimit",nullptr,"document",true);
+        else {
+            auto parsed = parse_import(input, progress, &inspection.format);
+            auto counts = import_questions(db, parsed, progress, true, &inspection);
+            return inspection.result(std::move(counts));
+        }
+    } catch (const Failure &failure) {
+        if (failure.status != HASU_INVALID) throw;
+        inspection.add(std::string_view(failure.what()) == "missing question prompt" ?
+                       "missingPrompt" : "invalidDocument",nullptr,"document",true);
+    } catch (const Json::exception &) {
+        inspection.add("invalidDocument",nullptr,"document",true);
+    }
+    return inspection.result({{"total",nullptr},{"eligible",nullptr},{"unresolved",nullptr}});
 }
 
 using Output = std::unique_ptr<char, decltype(&std::free)>;
@@ -1416,7 +1504,7 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1}}},
+                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1}}},
                 {"formats", {"json","jsonl","csv"}},
                 {"types", {"choice","truefalse","fill","numerical","descriptive"}},
                 {"selection", {"greedy","adaptive","seeded"}},
@@ -1635,6 +1723,12 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         require(workspace && operation && request_json && response_json && response_json != error, "invalid call arguments");
         const std::string_view op(operation);
         Progress progress{callback, context};
+        if (op == "question.inspectImport") {
+            auto report = inspect_import(workspace->db, request_json, progress);
+            *response_json = duplicate(report.dump().c_str());
+            if (!*response_json) throw std::bad_alloc();
+            return;
+        }
         const bool importing = op == "question.import" || op == "question.preview";
         if (importing) progress.report(0, 0);
         const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);

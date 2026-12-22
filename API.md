@@ -203,14 +203,14 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
 Version 1 denotes the initial documented behavior. This is a selective
 registry, not a complete dispatch table. Groups are namespaces. Selection
 names describe existing ordered greedy, adaptive and seeded draw behavior.
-Limits are inclusive maxima. Older builds can reject discovery with INVALID.
+Limits are inclusive maxima. Older builds can reject discovery with NOT_FOUND.
 
 ### Compact bank reads
 
@@ -234,3 +234,28 @@ normal synchronous callback. Example detail
 ```json
 {"row":1,"revision":1,"question":{"prompt":"Q","type":"fill","answer":"a"},"context":{},"deleted":false}
 ```
+
+### Inspect a raw import
+
+`question.inspectImport` takes the import document directly, for example
+`{"exam":"E","section":"S","topic":"T","type":"fill","prompt":"Q","answer":"a"}`.
+
+```json
+{"total":1,"eligible":1,"unresolved":0,"unresolvedIndices":[],"format":"json","diagnostics":[],"diagnosticCount":0,"errors":0,"truncated":false}
+```
+
+This cancellable dry run returns OK even for document errors. Check errors
+before importing. A document failure returns null counts and may leave
+format unknown. Unresolved includes invalid rows, indices sample up to
+100 valid but ineligible rows. Findings are capped at 100, for example
+`{"code":"missingClassification","index":0,"field":"topic","severity":"warning"}`.
+Index is zero-based discovery order or null at document scope.
+Errors include invalidDocument, missingPrompt, inputLimit (64 MiB),
+unsupportedType and invalidTolerance. Warnings include missingClassification,
+duplicateLabel, multipleAnswerFields, unparsedTolerance, unresolvedKey,
+invalidAnswer, invalidNumber, duplicateId (literal id), duplicateProjection
+(ordered serialized projection including classification) and comparisonLimit
+(16 MiB comparison key budget including estimated overhead). Parser and
+projection allocations are additional. Alias warnings cover common spellings
+only. Detection is advisory and cannot prove equivalence or recover all
+malformed records. Legacy preview and atomic import remain unchanged.

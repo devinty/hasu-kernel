@@ -293,7 +293,7 @@ Json structured(const Json &value) {
 }
 }
 
-Json parse_import(std::string_view input, const Progress &progress) {
+Json parse_import(std::string_view input, const Progress &progress, std::string *format) {
     if (input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
     constexpr auto space = " \t\r\n\f\v";
     auto first = input.find_first_not_of(space);
@@ -305,7 +305,10 @@ Json parse_import(std::string_view input, const Progress &progress) {
             input = input.substr(newline + 1, last - newline - 3);
     }
     auto root = parse_json(input, false, 256, progress);
-    if (!root.is_discarded()) return root;
+    if (!root.is_discarded()) {
+        if (format) *format = "json";
+        return root;
+    }
     auto remaining = input;
     Json records = Json::array();
     while (!remaining.empty()) {
@@ -317,10 +320,12 @@ Json parse_import(std::string_view input, const Progress &progress) {
         auto record = parse_json(line, false, 256, progress);
         if (record.is_discarded() || !record.is_object()) {
             require(records.empty(), "invalid JSON Lines record");
+            if (format) *format = "csv";
             return csv(input, progress);
         }
         records.push_back(std::move(record));
     }
+    if (format) *format = "jsonl";
     return records;
 }
 

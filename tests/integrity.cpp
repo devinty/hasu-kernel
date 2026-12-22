@@ -363,6 +363,26 @@ void summaries() {
     call(db.get(),"question.detail",R"({"row":101})",HASU_NOT_FOUND);
 }
 
+void diagnostics() {
+    auto db = open(":memory:");
+    auto inspect = [&](const std::string &data) { return call(db.get(),"question.inspectImport",data); };
+    CHECK(inspect(R"({"prompt":"P","prompt":"Q"})").at("errors") == 1);
+    CHECK(inspect("prompt,type,answer\r\nP,fill,x\r\n").at("format") == "csv");
+    CHECK(inspect("{\"prompt\":\"a\"}\n{\"prompt\":\"b\"}").at("format") == "jsonl");
+    auto result = inspect(R"([{"prompt":"private","id":1,"type":"fill","answer":"secret"},
+        {"prompt":"private","id":1,"type":"fill","answer":"secret"},
+        {"prompt":"Q","type":"bogus"},{"prompt":"N","type":"numerical","tolerance":-1}])");
+    CHECK(result.at("errors") == 2 && result.at("eligible") == 2 && result.at("total") == 4);
+    for (auto code : {"duplicateId","duplicateProjection","unsupportedType","invalidTolerance"})
+        CHECK(result.dump().find(code) != std::string::npos);
+    CHECK(result.dump().find("private") == std::string::npos && result.dump().find("secret") == std::string::npos);
+    Json many = Json::array();
+    for (int i=0;i<200;++i) many.push_back({{"prompt","Q"}});
+    auto capped = inspect(many.dump());
+    CHECK(capped.at("truncated") && capped.at("diagnostics").size() == 100 && capped.at("diagnosticCount") > 100);
+    CHECK(call(db.get(),"workspace.summary","{}").at("questionCount") == 0);
+}
+
 void discovery() {
     auto db = open(":memory:");
     auto caps = call(db.get(), "kernel.capabilities", "{}");
@@ -376,6 +396,7 @@ void discovery() {
 
 int main() try {
     discovery();
+    diagnostics();
     summaries();
     allocation_parity();
     queries();

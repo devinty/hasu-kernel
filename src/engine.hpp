@@ -47,7 +47,7 @@ struct Progress {
 };
 
 Json parse_json(std::string_view input, bool strict = true, int limit = 256, const Progress &progress = {});
-Json parse_import(std::string_view input, const Progress &progress);
+Json parse_import(std::string_view input, const Progress &progress, std::string *format = nullptr);
 Json project_context(const Json &source);
 std::string source_prompt(const Json &source);
 Json project_question(const Json &source);

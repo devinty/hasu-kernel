@@ -10,3 +10,4 @@ optimal allocation, hierarchical evidence and compatibility tests.
 Full matrix and later priorities remain open.
 Discovery passed Debug shared kernel_integrity. Next implement projection-only pages.
 Debug shared integrity passed compact pagination, changed filter/position, stale revision, UTF-8 and hidden detail. Next inspect imports.
+Inspection initial tests passed Debug shared (JSON, CSV, JSONL, invalid rows, cap, privacy). Remaining gaps include alias, marking and context diagnostics. Next atomic edits.
