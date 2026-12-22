@@ -114,4 +114,5 @@ struct ScanProgress {
     ~ScanProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
 };
 
+Json health(sqlite3 *,const Json &,const Progress &);
 }

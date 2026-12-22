@@ -215,5 +215,40 @@ class Contract(unittest.TestCase):
         self.assertIsNone(self.call("exam.scoring",session=2)["scorePercent"])
 
 
+    def test_health(self):
+        import sqlite3
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"健康.sqlite"
+            with Handle(lib,path) as h:
+                h("question.import",questions=[dict(prompt="X",type="fill",answer="x") for _ in range(2)])
+                h("exam.practice",rows=[1])
+                h("exam.complete",session=1,responses=[{}])
+                h("study.create",id="set",rows=[1,2])
+                h("question.delete",row=2,revision=1)
+                h("review.record",row=1,rating="Easy",now=0)
+                data=h("workspace.health")
+                self.assertTrue(data["healthy"],data)
+                self.assertEqual(data["counts"]["completed"],1)
+                h.cancel("workspace.health",{},False)
+            db=sqlite3.connect(path)
+            db.executescript("""
+              UPDATE question SET revision=8, payload='{}' WHERE id=2;
+              UPDATE session SET responses='[]';
+              UPDATE study_set SET rows='[1,1,500]';
+              UPDATE review SET payload='{"ease":-1}';
+            """)
+            db.close()
+            before=path.read_bytes()
+            with Handle(lib,path) as h:
+                data=h("workspace.health",limit=2)
+                self.assertTrue(data["truncated"])
+                self.assertEqual(len(data["findings"]),2)
+                self.assertEqual(data["total"],5)
+                self.assertFalse(data["healthy"])
+            self.assertEqual(before,path.read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()

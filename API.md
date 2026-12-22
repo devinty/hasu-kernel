@@ -476,3 +476,16 @@ ratios are null. Older snapshots without sourceRevisions report
 unknownRevision. New snapshots identify the exact question revision.
 An explanation string is read from that version in the live row or archive.
 A missing string is absent. Current edits never supply historical text.
+
+## Deep health
+
+workspace.health reads the open schema-4 workspace. Optional limit 1–1000
+(default 100) bounds returned findings. Codes identify SQLite integrity,
+references, identity, projection drift, revision chains, snapshot array and
+response validation, review shape, profile JSON shape, set membership and
+concept link order. Row is a local integer identifier (0 for file-level
+findings, SQLite rowid for profiles and sets). Structural read failures
+can still return STORAGE. Reprojection differences can reflect an older
+parser. The check makes no repairs, does not replay every historical
+marking rule, and cannot substitute for a verified backup or inspection
+of an unopened file.
