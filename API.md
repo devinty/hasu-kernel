@@ -359,3 +359,28 @@ structured parent labels. An inspection also stops at 200000 rows,
 64 MiB cumulative inherited contexts or 2000000 occurrences of comma,
 colon, opening brace/bracket and newline combined (even inside strings).
 These conservative dry-run limits leave normal import unchanged.
+
+## Duplicate analysis
+
+question.duplicates takes optional category (default delivered), after
+(default 0) and limit (1–1000, default 100). Active rows only. Reissue
+after edits. Ordered maps compare complete serialized keys in O(n log n)
+comparisons. Up to 500000 rows and 128 MiB of distinct comparison text.
+ExternalId (wire spelling externalId) compares literal nonblank id values
+with their JSON types. Source (source) compares ordered preserved records,
+excluding wrapper context. Neither proves equivalent grading.
+Delivered compares eligible projections with exact prompt, scenario,
+canonical response type, classification, rubric, marks, numerical
+tolerance, sorted choices and sorted answers resolved to choice text.
+Typed answers retain exact spelling. Duplicate choice labels are excluded.
+Conflict compares the same visible prompt, scenario, type and options
+with different resolved keys regardless of classification or marks.
+A conflict is a review candidate. Nothing is merged or deleted.
+
+learning.equivalence accepts learning.hierarchy inputs. Its
+current-delivered-v1 policy assigns each row to the smallest current
+equivalent row ID including tombstones. Unmatched rows keep their ID.
+Historical positions are processed in completion then item order.
+Current coverage counts active groups once and due if any member is due.
+Historical paths are retained. Current regrouping can change after edits,
+so this is retrospective analysis. Default row evidence is unchanged.

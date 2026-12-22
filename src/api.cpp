@@ -1,3 +1,4 @@
+#include "analysis.hpp"
 #include "storage.hpp"
 #include <sqlite3.h>
 #include <unicode/unistr.h>
@@ -1107,7 +1108,7 @@ struct EvidenceGroup {
     }
 };
 
-Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
+Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress, bool collapse = false) {
     auto from = nonnegative_integer(request.value("from",Json(0)));
     auto until = nonnegative_integer(request.value("until",Json(INT64_MAX)));
     auto now = nonnegative_integer(request.at("now"));
@@ -1116,6 +1117,12 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
     require(by=="exam" || by=="section" || by=="topic" || by=="type","invalid dimension");
     std::map<std::vector<std::string>,EvidenceGroup> groups;
     EvidenceGroup total;
+    auto membership = collapse ? equivalent_rows(db,progress,true) : Representatives{};
+    auto representative = [&](int64_t id) {
+        auto it = membership.find(id);
+        return it == membership.end() ? id : it->second;
+    };
+    std::set<int64_t> counted, scheduled;
     auto group = [&](const Json &item) -> EvidenceGroup & {
         std::vector<std::string> path;
         if (by == "type") path.push_back(kind(item));
@@ -1131,7 +1138,7 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
         if (time < from || time >= until) return;
         auto session = nonnegative_integer(attempt.at("session"));
         for (size_t i=0;i<items.size();++i) {
-            auto id = nonnegative_integer(attempt.at("rows").at(i));
+            auto id = representative(nonnegative_integer(attempt.at("rows").at(i)));
             const auto &state = result.at("states").at(i);
             total.observe(session,id,state);
             group(items.at(i)).observe(session,id,state);
@@ -1139,6 +1146,7 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
     },true);
     Statement read(db,"SELECT q.id,q.projection,coalesce(r.payload,'null') FROM question q "
                       "LEFT JOIN review r ON r.question=q.id WHERE q.deleted=0 ORDER BY q.id");
+    size_t scanned = 0;
     while (read.row()) {
         auto item = read.json(1), schedule = read.json(2);
         bool usable = eligible(item);
@@ -1147,21 +1155,27 @@ Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
                 schedule.at("due").get<uint64_t>() > INT64_MAX)))
             throw Failure(HASU_STORAGE,"invalid review schedule");
         bool due = !schedule.is_null() && schedule.at("due").get<int64_t>() <= now;
+        auto id = representative(read.integer(0));
+        bool first = !collapse || counted.insert(id).second;
+        if (due && collapse) due = scheduled.insert(id).second;
         for (auto *bucket : {&total,&group(item)}) {
+            bucket->due += due;
+            if (!first) continue;
             ++bucket->active;
             bucket->available += usable;
-            bucket->due += due;
-            auto it = bucket->seen.find(read.integer(0));
+            auto it = bucket->seen.find(id);
             bucket->covered += it != bucket->seen.end() && it->second.grades;
         }
-        if (total.active % 256 == 0) progress.report(total.active,0);
+        if (++scanned % 256 == 0) progress.report(scanned,0);
     }
     Json output = Json::array();
     for (const auto &[path,bucket] : groups) {
         output.push_back({{"path",path},{"evidence",bucket.report()}});
         if (output.size() % 256 == 0) progress.report(output.size(),0);
     }
-    return {{"by",by},{"total",total.report()},{"groups",std::move(output)}};
+    Json result = {{"by",by},{"total",total.report()},{"groups",std::move(output)}};
+    if (collapse) result["policy"] = "current-delivered-v1";
+    return result;
 }
 
 Json evidence(sqlite3 *db, const Json &request, const Progress &progress) {
@@ -1693,12 +1707,16 @@ Json attempts(sqlite3 *db, const Json &request, const Progress &progress) {
 
 Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &request, const Progress &progress) {
     auto db = workspace.db;
+    if (op == "question.duplicates") return duplicates(db,request,progress);
+    if (op == "learning.equivalence") return hierarchy(db,request,progress,true);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
         return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
                 {"groups", {"kernel","workspace","question","profile","study","blueprint",
                             "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
+                {"features", {{"kernel.capabilities",1},
+                              {"learning.equivalence",1},
+                              {"question.duplicates",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
                               {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
                               {"exam.maximum",1},{"exam.maximumPreview",1},{"learning.hierarchy",1}}},
                 {"formats", {"json","jsonl","csv"}},
