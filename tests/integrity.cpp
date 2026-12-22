@@ -323,7 +323,19 @@ void cancellation() {
     }
 }
 
+void discovery() {
+    auto db = open(":memory:");
+    auto caps = call(db.get(), "kernel.capabilities", "{}");
+    CHECK(caps.at("abi") == hasu_abi_version() && caps.at("release") == hasu_version());
+    CHECK(caps.at("schema") == 4 && caps.at("features").at("question.browse") == 1);
+    CHECK(call(db.get(), "question.browse", "{}").at("items").empty());
+    call(db.get(), "question.browse", R"({"limit":1001})", HASU_INVALID);
+    call(db.get(), "exam.draw", R"({"settings":{},"seed":0})", HASU_CONFLICT);
+    call(db.get(), "kernel.capabilities", "[]", HASU_INVALID);
+}
+
 int main() try {
+    discovery();
     allocation_parity();
     queries();
     grading_matrix();

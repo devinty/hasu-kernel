@@ -1388,6 +1388,18 @@ Json attempts(sqlite3 *db, const Json &request, const Progress &progress) {
 
 Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &request, const Progress &progress) {
     auto db = workspace.db;
+    if (op == "kernel.capabilities") {
+        require(request.is_object(), "expected discovery object");
+        return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
+                {"groups", {"kernel","workspace","question","profile","study","blueprint",
+                            "exam","attempt","learning","review","concept"}},
+                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1}}},
+                {"formats", {"json","jsonl","csv"}},
+                {"types", {"choice","truefalse","fill","numerical","descriptive"}},
+                {"selection", {"greedy","adaptive","seeded"}},
+                {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
+                {"optional", {{"streamingImport",false}}}};
+    }
     if (op == "question.browse" || op == "question.facets")
         return browse(workspace, request, progress, op == "question.facets");
     if (op == "study.read") {

@@ -196,3 +196,18 @@ include hidden members. Concurrent set saves use last writer wins.
   Reading or completing an exam never advances a schedule.
 
 See [engine refinements](REFINEMENT.md) for separate integration guidance and opt-in operations.
+
+## Feature negotiation
+
+Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
+invalid. This constant read has no progress callbacks. Example response
+
+```json
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+```
+
+Features map operation names to supported contract versions for negotiation.
+Version 1 denotes the initial documented behavior. This is a selective
+registry, not a complete dispatch table. Groups are namespaces. Selection
+names describe existing ordered greedy, adaptive and seeded draw behavior.
+Limits are inclusive maxima. Older builds can reject discovery with INVALID.

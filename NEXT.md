@@ -1,0 +1,11 @@
+# Development checkpoint
+
+Base 174baefca2575b227e4f21eaeb7bbce4a3f4ce3f incorporates 9444102.
+Keep ABI 1, schema 4, existing read tokens, source records and immutable snapshots.
+Baseline Release shared CTest passed 3/3. Mixed 100k start 3.394 ms.
+Current limitations include greedy overlap starvation, full payload browsing
+and no filter binding on legacy browse tokens. Preserve legacy behavior.
+Sequence after discovery is summary/detail, diagnostics, atomic edits,
+optimal allocation, hierarchical evidence and compatibility tests.
+Full matrix and later priorities remain open.
+Discovery passed Debug shared kernel_integrity. Next implement projection-only pages.
