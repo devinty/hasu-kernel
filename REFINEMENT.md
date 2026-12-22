@@ -199,3 +199,25 @@ schedules. Due includes equality. NextDue is the earliest strictly future
 due time or null. Reports per schedule and supports cancellation. Use
 review.due for the actual queue. Schedules may belong to questions that no
 longer qualify for practice. Recheck selection after edits.
+
+## Reproducible selection
+
+`exam.drawPreview` and `exam.draw` take
+`{"seed":42,"excludeSeen":true,"settings":{"count":3}}`. Settings are an
+exam.start request, including profile lookup. Preview returns, for example,
+`{"available":false,"groups":[{"requested":3,"filled":2}]}`. Draw returns
+the standard start payload with session and ordered learner questions, or
+HASU_CONFLICT on underfill. Seed is required, from 0 through INT64_MAX.
+ExcludeSeen defaults to false. True removes any row presented in a completed
+attempt, including blanks and pending items. Open sessions do not count.
+
+For the same workspace rows, content, settings and relevant history, each
+draw begins with ascending active IDs after exclusions. MT19937-64 draws
+an unsigned value, rejecting values below 2^64 modulo remaining size.
+Take the remainder as a zero-based index, replacing that slot with the
+last remaining ID. Apply eligibility and filters in that order, then stable
+adaptive ranking when enabled, then greedy group allocation. Choices stay
+in source order. Use exam.practice for explicit row order. Preview does
+not reserve rows. Cancellation checks occur while scanning exclusion history,
+every 1,024 bank IDs and per candidate. Each phase can reset progress.
+Retry with the same seed only if workspace data remains unchanged.

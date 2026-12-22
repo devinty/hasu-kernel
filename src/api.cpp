@@ -8,6 +8,7 @@
 #include <memory>
 #include <filesystem>
 #include <set>
+#include <random>
 #include <string_view>
 
 struct hasu_workspace {
@@ -573,7 +574,53 @@ Json save_session(sqlite3 *db, const Json &selected, const Json &ids, const Json
     return {{"session", sqlite3_last_insert_rowid(db)}, {"questions", view}};
 }
 
-Json start(sqlite3 *db, const Json &request, const Progress &progress, bool preview) {
+// Shuffle row identifiers so a small draw doesn't retain every question.
+// Use a specified permutation instead of implementation-defined std::shuffle.
+template<class Accept>
+Json draw_rows(sqlite3 *db, const Json &options, const Progress &progress, Accept accept, size_t limit) {
+    auto seed = nonnegative_integer(options.at("seed"));
+    std::set<int64_t> seen;
+    if (options.value("excludeSeen", false)) {
+        each_attempt(db, progress, [&](const Json &attempt, const Json &) {
+            for (const auto &row : attempt.at("rows")) seen.insert(nonnegative_integer(row));
+        });
+    }
+    Statement read(db, "SELECT id FROM question WHERE deleted=0 ORDER BY id");
+    std::vector<int64_t> ids;
+    uint64_t scanned = 0;
+    progress.report(0, 0);
+    while (read.row()) {
+        auto id = read.integer(0);
+        if (!seen.contains(id)) ids.push_back(id);
+        if (++scanned % 1024 == 0) progress.report(scanned, 0);
+    }
+    std::mt19937_64 random(static_cast<uint64_t>(seed));
+    Statement item(db, "SELECT projection FROM question WHERE id=?");
+    Json rows = Json::array();
+    const auto total = ids.size();
+    while (!ids.empty()) {
+        const uint64_t n = ids.size();
+        const uint64_t threshold = (uint64_t{0} - n) % n;
+        auto value = random();
+        while (value < threshold) value = random();
+        auto &slot = ids[value % n];
+        auto id = slot;
+        slot = ids.back();
+        ids.pop_back();
+        item.bind(1, id);
+        if (!item.row()) throw Failure(HASU_STORAGE, "missing draw candidate");
+        auto question = item.json(0);
+        if (!question.is_object()) throw Failure(HASU_STORAGE, "invalid draw candidate");
+        if (accept(question)) rows.push_back({{"row",id},{"question",std::move(question)}});
+        item.reset();
+        progress.report(total - ids.size(), total);
+        if (limit && rows.size() == limit) break;
+    }
+    return rows;
+}
+
+Json start(sqlite3 *db, const Json &request, const Progress &progress, bool preview,
+           const Json *draw = nullptr) {
     Json settings = request;
     if (request.contains("profile")) {
         Statement read(db, "SELECT payload FROM profile WHERE id=?");
@@ -600,7 +647,11 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
     };
     const bool adaptive = settings.value("adaptive", false);
     const auto limit = adaptive || settings.contains("groups") ? 0 : count;
-    auto rows = read_bank(db, progress, true, accept, limit);
+    auto rows = draw ? draw_rows(db, *draw, progress, accept, limit)
+                     : read_bank(db, progress, true, accept, limit);
+    if (draw)
+        savedSettings = {{"settings", savedSettings}, {"seed", draw->at("seed")},
+                         {"excludeSeen", draw->value("excludeSeen", false)}};
     if (adaptive) {
         std::map<int64_t, int> priority;
         each_attempt(db, {}, [&](const Json &attempt, const Json &) {
@@ -1278,6 +1329,8 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "blueprint.allocate")
         return quotas(request);
     if (op == "exam.open") return open_exams(db, request, progress);
+    if (op == "exam.draw" || op == "exam.drawPreview")
+        return start(db, request.at("settings"), progress, op == "exam.drawPreview", &request);
     if (op == "exam.start" || op == "exam.preview")
         return start(db, request, progress, op == "exam.preview");
     if (op == "exam.complete" || op == "exam.result" || op == "exam.review" ||
@@ -1417,7 +1470,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
                            op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
                            op == "study.save" || op == "study.delete" || op == "exam.practice" ||
                            op == "question.import" || op == "profile.save" || op == "exam.start" ||
-                           op == "exam.checkpoint" || op == "exam.finish" ||
+                           op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
                            op == "exam.complete" || op == "review.record" || op == "concept.link";
         Transaction transaction(workspace->db, write);
         Progress progress{callback, context};

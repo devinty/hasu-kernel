@@ -549,6 +549,37 @@ void evidence(const std::string &path) {
     std::filesystem::remove(path);
 }
 
+void seeded_draw(const std::string &path) {
+    auto db = open(path);
+    Json questions = Json::array();
+    for (int i = 1; i <= 5; ++i)
+        questions.push_back({{"prompt",std::to_string(i)},{"type","truefalse"},{"answer",true},
+                             {"section",i % 2 ? "Odd" : "Even"}});
+    call(db.get(), "question.import", questions.dump());
+    const auto draw = R"({"seed":42,"settings":{"count":3}})";
+    CHECK(call(db.get(), "exam.drawPreview", draw).at("available") == true);
+    call(db.get(), "exam.draw", draw, HASU_CANCELLED, cancel);
+    call(db.get(), "exam.draw", R"({"seed":18446744073709551615,"settings":{}})", HASU_INVALID);
+    auto exam = call(db.get(), "exam.draw", draw);
+    CHECK(exam.at("session") == 1);
+    auto items = exam.at("questions");
+    CHECK(items[0]["prompt"] == "2" && items[1]["prompt"] == "1" && items[2]["prompt"] == "5");
+    call(db.get(), "exam.complete", R"({"session":1,"responses":[{},{"selection":[0]},{"selection":[1]}]})");
+    db.reset();
+    db = open(path);
+    CHECK(call(db.get(), "exam.draw", draw).at("questions") == items);
+    const auto unavailable = R"({"seed":42,"excludeSeen":true,"settings":{"count":3}})";
+    CHECK(call(db.get(), "exam.drawPreview", unavailable).at("available") == false);
+    call(db.get(), "exam.draw", unavailable, HASU_CONFLICT);
+    auto remainder = call(db.get(), "exam.draw", R"({"seed":42,"excludeSeen":true,
+        "settings":{"count":2,"groups":[{"section":"Odd"},{"section":"Even"}]}})");
+    CHECK(remainder["questions"][0]["prompt"] == "3" && remainder["questions"][1]["prompt"] == "4");
+    CHECK(call(db.get(), "exam.draw", R"({"seed":42,"settings":{"adaptive":true}})")["questions"][0]["prompt"] == "5");
+    CHECK(call(db.get(), "exam.start", "{}")["questions"][0]["prompt"] == "1");
+    db.reset();
+    std::filesystem::remove(path);
+}
+
 void workflows(const std::string &path) {
     auto handle = open(path);
     auto db = handle.get();
@@ -659,6 +690,7 @@ int main(int argc, char **argv) try {
         stress_imports(path, 10000);
         return 0;
     }
+    seeded_draw(path);
     evidence(path);
     browse_sets(path);
     resume_exam(path);
