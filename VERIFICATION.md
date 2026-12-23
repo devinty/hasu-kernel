@@ -201,3 +201,62 @@ the same sanitizer commands with a fresh directory and
 `-fsanitize=thread -fno-omit-frame-pointer -g1` for both languages,
 `-no-pie` for executable linking. No native ARM64, Windows or macOS
 run was performed for this branch.
+
+## Expanded candidate at 2e82499
+
+Run the following from the project root with the historical libraries
+built as above. The shell script collects the individual Linux commands
+into one reproducible run, leaving its build directory for inspection.
+
+```sh
+sh tests/verify_candidate.sh "$schema1" "$schema2" "$schema3" "$desktop"
+```
+
+Use e7278a1, 6ff12c5, 24ce484 and d88ea14 respectively. On Linux x86-64
+with GCC 14.2 the four clean configurations were first run at 8bc52c8.
+After the history changes each affected target was rebuilt in those trees.
+Debug and Release, each static and shared, passed CTest 3/3 and installed
+C consumer 1/1 with no warnings under -Wall -Wextra -Wpedantic. Both shared
+builds checked 75 wire examples, 19 focused tests, eight synchronized
+writer races and reader/backup isolation. Release shared passed stress
+with 10000 records in each of four formats. The independent oracle ran
+under LC_ALL=C with 1130 rational allocations, 125 generated overlapping
+cases, a 100-session sequence, numerical boundaries and 20 schedule checks.
+The separate design model passed. These results are from the individual
+commands. The consolidated shell wrapper was syntax checked separately.
+
+The embedded C test passed and the library-only build exposed the six
+hasu_ functions. Runtime dependencies were SQLite, ICU uc/data and system
+C/C++ runtime libraries. The historical binary sequence, downgrade checks,
+bulk write contention and rollback passed. recovery.py passed commit
+interruptions, migration retry for all three historical schemas, failed
+finish recovery, page limit, interrupted copy, collision and permission
+checks. These are controlled process failures on disposable workspaces.
+They do not establish power-loss durability or simulate every disk fault.
+
+For other native toolchains, configure the pinned dependencies and a fresh
+tree with testing enabled. Run `cmake -Dbuild=build -Dconfig=Release -P
+tests/portable.cmake` with the same generator and architecture defaults
+for the consumer. Repeat for static, shared and Debug. This stages and
+tests an installed C application under a path with Unicode and spaces.
+Linux Release shared passed with LC_ALL=C.UTF-8. Windows, macOS and
+Linux ARM64 require their own native runs. Verify filesystem link support
+and backup behavior independently on each deployment target.
+
+### Instrumented verification
+
+Separate Debug static builds passed 3/3 with address, undefined and
+float-cast-overflow instrumentation plus leak detection (33.36 seconds)
+and 3/3 with thread instrumentation (37.70 seconds). See
+[the script](tests/verify_candidate.sh) for all compiler, linker and
+runtime flags. System SQLite, ICU and other prebuilt libraries were
+uninstrumented. No sanitizer report occurred.
+
+| Address/undefined corpus | Seed | Cases | Observation | Duration ms |
+|---|---:|---:|---|---:|
+| Import mutations | 30271 | 1000 | 73 accepted | 1526 |
+| Request operations | 9461 | 10000 | 1851 OK including diagnostic reports | 2942 |
+| Stored snapshots | 981733 | 1000 | 949 storage rejections | 3037 |
+
+Mutations can leave valid input or alter opaque data. Acceptance counts
+are descriptive. The bounded campaign provides no exhaustive guarantee.
