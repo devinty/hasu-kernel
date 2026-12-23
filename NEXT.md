@@ -56,3 +56,4 @@ Eight process writer races and pinned WAL reader/backup against an unfinished im
 Centralized contract discovery and write flags. All 75 advertised operations exercised by tests/examples.py against examples.jsonl.
 External C-only consumer now exercises recommendations, scoring, backup, reopening and independent health, history, schedule, set and revision checks. Installed Debug shared passed.
 Corrupt stored draft grades and invalid schedule state now return STORAGE instead of being submitted or overwritten. 17 advanced ABI cases and Debug shared CTest 3/3 passed.
+Production source 8bc52c8 passed four clean builds and installed C, 75 examples and 17 advanced cases in each shared build. Additional exact allocation, matching, history and schedule oracles passed Release shared. Embedded static consumer passed.
