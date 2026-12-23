@@ -15,6 +15,19 @@ class Contract(unittest.TestCase):
             self.call(op, **request)
         self.assertEqual(error.exception.args, (op, status))
 
+    def test_duplicate_keys_across_small_object_boundary(self):
+        import ctypes
+        fields = ','.join(f'"k{i}":{i}' for i in range(32))
+        for index in (0, 15, 16, 31):
+            for prefix, suffix in [('', ''), ('"metadata":{', '}')]:
+                raw = '{"prompt":"Q",' + prefix + fields + f',"k{index}":0' + suffix + '}'
+                output = ctypes.c_void_p()
+                status = lib.hasu_call(self.call.ptr, b"question.import", raw.encode(),
+                                       None, None, ctypes.byref(output), None)
+                self.assertEqual(status, 1)
+                self.assertIsNone(output.value)
+        self.assertEqual(self.call("question.list"), [])
+
     def test_diagnostics(self):
         source = dict(section=[], questions=[dict(prompt="Q", type="fill", answer="X"),
                                              dict(options=["A"]), 1, dict(type="fill")])
@@ -347,6 +360,26 @@ class Contract(unittest.TestCase):
                            ("question.duplicates",{}),("exam.maximum",dict(settings=dict(count=10)))]:
             self.call.cancel(op,request,False)
         self.assertEqual(self.call("exam.open")["sessions"],[])
+
+
+    def test_invalid_completion_order(self):
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        with TemporaryDirectory() as tmp:
+            path=tmp+"/history.sqlite"
+            with Handle(lib,path) as h:
+                h("question.import",prompt="Q",type="fill",answer="x")
+                h("exam.start")
+                h("exam.complete",session=1,responses=[{}])
+            db=sqlite3.connect(path)
+            db.execute("UPDATE session SET completion_order=NULL")
+            db.commit()
+            db.close()
+            with Handle(lib,path) as h:
+                for op in ("learning.evidence","learning.hierarchy","learning.plan"):
+                    with self.assertRaises(RuntimeError) as e:
+                        h(op,now=0)
+                    self.assertEqual(e.exception.args[1],2)
 
 
 if __name__ == "__main__":

@@ -59,3 +59,7 @@ Corrupt stored draft grades and invalid schedule state now return STORAGE instea
 Production source 8bc52c8 passed four clean builds and installed C, 75 examples and 17 advanced cases in each shared build. Additional exact allocation, matching, history and schedule oracles passed Release shared. Embedded static consumer passed.
 ASan/UBSan/LSan/float-cast-overflow passed CTest plus optional 10000 requests and 1000 stored snapshot mutations. Library-only and six-symbol checks passed.
 EVOLUTION.md describes owner-gated storage and interchange proposals. Pure decision and timing examples pass without any migration.
+
+History scan milestone. Validated 3000 × 30 historical presentations and
+19 advanced tests. The completion-order scan now uses the partial index
+and checks processed count. Recheck all toolchains after parser changes.

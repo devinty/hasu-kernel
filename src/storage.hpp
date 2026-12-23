@@ -76,8 +76,13 @@ void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool seque
     auto total = count.integer(0);
     progress.report(0, total);
     uint64_t done = 0;
+    // State the partial index predicate explicitly. Otherwise SQLite can
+    // sort full snapshots in a temporary B-tree. Compare with the independent
+    // result count below so missing order keys never hide completed sessions.
     Statement read(db, sequence ?
-                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL ORDER BY completion_order" :
+                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL "
+                       "AND completion_order IS NOT NULL AND typeof(completion_order)='integer' "
+                       "AND completion_order>0 ORDER BY completion_order" :
                        "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL "
                        "ORDER BY json_extract(result,'$.completedAt'),completion_order");
     while (read.row()) {
@@ -85,11 +90,16 @@ void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool seque
         check_snapshot(snapshot);
         auto result = read.json(1);
         auto responses = read.json(2);
-        const auto &rows = snapshot.at("rows");
+        auto &rows = snapshot.at("rows");
         check_lengths(result, responses, rows);
         try {
             nonnegative_integer(result.at("completedAt"));
-            visit(Json{{"session", read.integer(0)}, {"result", result}, {"responses", responses}, {"rows", rows}}, snapshot.at("items"));
+            Json attempt = Json::object();
+            attempt["session"] = read.integer(0);
+            attempt["result"] = std::move(result);
+            attempt["responses"] = std::move(responses);
+            attempt["rows"] = std::move(rows);
+            visit(std::move(attempt), snapshot.at("items"));
         } catch (const Json::exception &) {
             throw Failure(HASU_STORAGE, "invalid attempt data");
         } catch (const Failure &failure) {
@@ -97,6 +107,8 @@ void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool seque
         }
         progress.report(++done, total);
     }
+    if (done != static_cast<uint64_t>(total))
+        throw Failure(HASU_STORAGE, "missing or invalid completion order");
 }
 
 struct ScanProgress {

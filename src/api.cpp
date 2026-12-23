@@ -302,10 +302,14 @@ void validate_question(const Json &question) {
     for (const auto *field : {"exam", "section", "topic"}) {
         require(!question.contains(field) || question.at(field).is_string(), "classification must be a string");
     }
-    auto options = choices(question);
-    require(options.is_array() && std::all_of(options.begin(), options.end(), [](const Json &value) {
-        return value.is_string();
-    }), "choices must be an array of strings");
+    // Absent choices yield the known default string list (or an empty
+    // list). Inspect explicit choices by reference, including on replay.
+    if (question.contains("choices")) {
+        const auto &options = question.at("choices");
+        require(options.is_array() && std::all_of(options.begin(), options.end(), [](const Json &value) {
+            return value.is_string();
+        }), "choices must be an array of strings");
+    }
     if (question.contains("tolerance")) {
         auto tolerance = question.at("tolerance").get<double>();
         require(std::isfinite(tolerance) && tolerance >= 0, "invalid tolerance");
