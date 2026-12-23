@@ -54,3 +54,4 @@ Recovery harness passed commit-hook termination in import, bulk, checkpoint, bot
 Backup publication collision tests preserved symlinks and files and returned conflicts. Read-only destination parent produced STORAGE.
 Eight process writer races and pinned WAL reader/backup against an unfinished import passed persisted checks.
 Centralized contract discovery and write flags. All 75 advertised operations exercised by tests/examples.py against examples.jsonl.
+External C-only consumer now exercises recommendations, scoring, backup, reopening and independent health, history, schedule, set and revision checks. Installed Debug shared passed.
