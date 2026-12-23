@@ -55,3 +55,4 @@ Backup publication collision tests preserved symlinks and files and returned con
 Eight process writer races and pinned WAL reader/backup against an unfinished import passed persisted checks.
 Centralized contract discovery and write flags. All 75 advertised operations exercised by tests/examples.py against examples.jsonl.
 External C-only consumer now exercises recommendations, scoring, backup, reopening and independent health, history, schedule, set and revision checks. Installed Debug shared passed.
+Corrupt stored draft grades and invalid schedule state now return STORAGE instead of being submitted or overwritten. 17 advanced ABI cases and Debug shared CTest 3/3 passed.

@@ -115,4 +115,5 @@ struct ScanProgress {
 };
 
 Json health(sqlite3 *,const Json &,const Progress &);
+void check_schedule(const Json &);
 }

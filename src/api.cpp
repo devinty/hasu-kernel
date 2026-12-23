@@ -692,6 +692,13 @@ void validate_settings(const Json &settings) {
     require(sum == count, "blueprint did not allocate all questions");
 }
 
+void validate_draft_response(const Json &item, const Json &response) {
+    auto selected = validate_response(item, response);
+    require(!response.contains("grade"), "cannot grade a draft");
+    if (response.value("skipped", false))
+        require(selected.empty() && !response.value("checked", false), "skipped response must be blank");
+}
+
 void check_snapshot(const Json &snapshot) {
     if (!snapshot.contains("items") || !snapshot.at("items").is_array() || snapshot.at("items").empty() ||
         !snapshot.contains("rows") || !snapshot.at("rows").is_array() ||
@@ -706,6 +713,16 @@ void check_snapshot(const Json &snapshot) {
         }
         for (const auto &item : snapshot.at("items")) validate_question(item);
         validate_marking(snapshot.at("marking"), true);
+        if (snapshot.contains("draft")) {
+            const auto &items=snapshot.at("items"), &draft=snapshot.at("draft");
+            const auto &responses=draft.at("responses");
+            require(responses.is_array() && responses.size()==items.size() &&
+                    static_cast<uint64_t>(nonnegative_integer(draft.at("position")))<items.size() &&
+                    nonnegative_integer(draft.at("revision"))>0,"invalid draft");
+            nonnegative_integer(draft.at("elapsedMs"));
+            for (size_t i=0;i<items.size();++i)
+                validate_draft_response(items.at(i),responses.at(i));
+        }
     } catch (const Failure &) {
         throw Failure(HASU_STORAGE, "invalid session snapshot data");
     } catch (const Json::exception &) {
@@ -977,11 +994,7 @@ Json checkpoint(sqlite3 *db, int64_t id, Json &snapshot, const Json &request, co
     if (snapshot.contains("draft"))
         require(elapsed >= snapshot.at("draft").at("elapsedMs"), "elapsed time cannot decrease");
     for (size_t i = 0; i < items.size(); ++i) {
-        const auto &response = responses.at(i);
-        auto selected = validate_response(items.at(i), response);
-        require(!response.contains("grade"), "cannot grade a draft");
-        if (response.value("skipped", false))
-            require(selected.empty() && !response.value("checked", false), "skipped response must be blank");
+        validate_draft_response(items.at(i),responses.at(i));
         progress.report(i + 1, items.size());
     }
     snapshot["draft"] = {{"revision", revision + 1}, {"responses", responses},
@@ -1742,7 +1755,10 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         Statement read(db, "SELECT payload FROM review WHERE question=?");
         read.bind(1, row);
         auto input = request;
-        input["previous"] = read.row() ? read.json(0) : Json::object();
+        if (read.row()) {
+            input["previous"]=read.json(0);
+            check_schedule(input.at("previous"));
+        } else input["previous"]=Json::object();
         auto next = schedule(input);
         Statement save(db, "INSERT INTO review VALUES(?,?) ON CONFLICT(question) DO UPDATE SET payload=excluded.payload");
         save.bind(1, row);

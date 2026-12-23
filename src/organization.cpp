@@ -2,26 +2,36 @@
 #include <algorithm>
 
 namespace hasu {
+void check_schedule(const Json &value) {
+    try {
+        nonnegative_integer(value.at("due"));
+        bounded_integer(value.at("interval"),0,1000000);
+        bounded_integer(value.at("repetitions"),0,1000000);
+        auto ease=value.at("ease").get<double>();
+        require(ease>=1.3 && ease<=1000,"invalid ease");
+    } catch (const Json::exception &) {
+        throw Failure(HASU_STORAGE,"invalid schedule shape");
+    } catch (const Failure &) {
+        throw Failure(HASU_STORAGE,"invalid schedule state");
+    }
+}
+
 Json guarded_review(hasu_workspace &workspace, const Json &request, const Progress &progress, bool write) {
     auto id = nonnegative_integer(request.at("row"));
     auto db = workspace.db;
     progress.report(0,1);
-    Statement read(db,"SELECT deleted,coalesce(r.payload,'null') FROM question q "
+    Statement read(db,"SELECT deleted,coalesce(r.payload,'null'),r.question IS NOT NULL FROM question q "
                       "LEFT JOIN review r ON q.id=r.question WHERE q.id=?");
     read.bind(1,id);
     if (!read.row()) throw Failure(HASU_NOT_FOUND,"unknown review row");
     if (read.integer(0)) throw Failure(HASU_CONFLICT,"hidden review row");
     auto previous=read.json(1);
+    if (read.integer(2)) check_schedule(previous);
     auto token=generation(workspace)+"#review/"+std::to_string(id);
     if (write) {
         if (request.at("token")!=token) throw Failure(HASU_CONFLICT,"reload review");
         Json input={{"now",request.at("now")},{"rating",request.at("rating")}};
-        if (!previous.is_null()) {
-            if (!previous.is_object() || !previous.contains("ease") || !previous.contains("interval") ||
-                !previous.contains("due") || !previous.contains("repetitions"))
-                throw Failure(HASU_STORAGE,"invalid schedule");
-            input["previous"]=previous;
-        }
+        if (!previous.is_null()) input["previous"]=previous;
         previous=schedule(input);
         Statement update(db,"INSERT INTO review(question,payload) VALUES(?,?) "
                             "ON CONFLICT(question) DO UPDATE SET payload=excluded.payload");

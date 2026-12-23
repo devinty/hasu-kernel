@@ -77,12 +77,7 @@ Json health(sqlite3 *db,const Json &request,const Progress &progress) {
             require(row.json(1).is_object(),"invalid profile");
         });
         inspect("reviews","SELECT question,payload FROM review","schedule",[](Statement &row) {
-            auto value=row.json(1);
-            nonnegative_integer(value.at("due"));
-            bounded_integer(value.at("interval"),0,1000000);
-            bounded_integer(value.at("repetitions"),0,1000000);
-            auto ease=value.at("ease").get<double>();
-            require(ease>=1.3 && ease<=1000,"invalid ease");
+            check_schedule(row.json(1));
         });
         inspect("links","SELECT first,second FROM concept","link",[](Statement &row) {
             require(row.integer(0)<row.integer(1),"invalid link");
@@ -111,13 +106,6 @@ Json health(sqlite3 *db,const Json &request,const Progress &progress) {
                 require(values.is_array() && values.size()==items.size(),"invalid responses");
                 for (size_t i=0;i<items.size();++i) validate_response(items.at(i),values.at(i));
             };
-            if (snapshot.contains("draft")) {
-                const auto &draft=snapshot.at("draft");
-                require(nonnegative_integer(draft.at("position"))<items.size() &&
-                        nonnegative_integer(draft.at("revision"))>0,"invalid draft");
-                nonnegative_integer(draft.at("elapsedMs"));
-                responses(draft.at("responses"));
-            }
             if (closed) {
                 auto result=row.json(2), values=row.json(3);
                 nonnegative_integer(result.at("completedAt"));

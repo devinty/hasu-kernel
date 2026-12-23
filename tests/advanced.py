@@ -315,5 +315,39 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call("question.duplicates")["groups"],[])
 
 
+    def test_invalid_persistence(self):
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        with TemporaryDirectory() as tmp:
+            path=tmp+"/invalid.sqlite"
+            with Handle(lib,path) as h:
+                h("question.import",prompt="essay",type="descriptive")
+                h("exam.start")
+                h("exam.checkpoint",session=1,revision=0,position=0,elapsedMs=1,responses=[dict(selection=["text"])])
+                h("review.record",row=1,now=1,rating="Easy")
+            db=sqlite3.connect(path)
+            db.executescript("""
+              UPDATE session SET snapshot=json_set(snapshot,'$.draft.responses[0].grade','correct');
+              UPDATE review SET payload=json_set(payload,'$.due',-1);
+            """)
+            db.close()
+            with Handle(lib,path) as h:
+                for op,args in [("review.read",dict(row=1)),("review.record",dict(row=1,now=2,rating="Good")),
+                                ("exam.resume",dict(session=1)),("exam.finish",dict(session=1,revision=1))]:
+                    with self.assertRaises(RuntimeError) as error:
+                        h(op,**args)
+                    self.assertEqual(error.exception.args[1],2)
+                self.assertFalse(h("exam.result",session=1)["completed"])
+                self.assertEqual(h("workspace.health")["total"],2)
+
+    def test_selector_cancellation(self):
+        self.call("question.import",questions=[dict(prompt=str(i),type="fill",answer="x") for i in range(256)])
+        for op,request in [("question.query",dict(search="no match")),("learning.plan",dict(now=0)),
+                           ("learning.compare",dict(before={"from":0,"until":1},after={"from":1,"until":2})),
+                           ("question.duplicates",{}),("exam.maximum",dict(settings=dict(count=10)))]:
+            self.call.cancel(op,request,False)
+        self.assertEqual(self.call("exam.open")["sessions"],[])
+
+
 if __name__ == "__main__":
     unittest.main()
