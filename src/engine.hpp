@@ -64,6 +64,9 @@ Json validate_response(const Json &item, const Json &response);
 Json score(const Json &questions, const Json &responses, const Json &marking);
 std::vector<std::vector<int64_t>> match_groups(const Json &counts,
         const std::vector<std::vector<int64_t>> &pools, const Progress &progress);
+Json bounded_quotas(const Json &,const Progress &);
 Json quotas(const Json &request);
 Json schedule(const Json &request);
+bool writes_workspace(std::string_view name);
+Json capabilities();
 }

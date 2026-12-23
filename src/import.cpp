@@ -39,7 +39,21 @@ Json parse_json(std::string_view input, bool strict, int limit, const Progress &
     size_t events = 0;
     bool largeFloat = false;
     // Bound recursive copies and serialization, including opaque metadata.
-    std::vector<std::set<std::string>> keys;
+    // Most stored objects have only a handful of keys. Avoid allocating
+    // one tree node per key there, while bounding linear duplicate checks
+    // for larger untrusted metadata objects.
+    struct ObjectKeys {
+        std::vector<std::string> small;
+        std::set<std::string> extra;
+        bool insert(const std::string &key) {
+            if (std::find(small.begin(),small.end(),key)!=small.end()) return false;
+            if (small.size()==16) return extra.insert(key).second;
+            if (small.empty()) small.reserve(16);
+            small.push_back(key);
+            return true;
+        }
+    };
+    std::vector<ObjectKeys> keys;
     auto check = [&](int depth, Json::parse_event_t event, Json &value) {
         if (progress.callback && ++events % 256 == 0) progress.report(0, 0);
         if (event == Json::parse_event_t::value && value.is_number_float() &&
@@ -50,7 +64,7 @@ Json parse_json(std::string_view input, bool strict, int limit, const Progress &
         else if (event == Json::parse_event_t::object_end)
             keys.pop_back();
         else if (event == Json::parse_event_t::key)
-            require(keys.back().insert(value.get<std::string>()).second, "duplicate JSON key");
+            require(keys.back().insert(value.get_ref<const std::string &>()), "duplicate JSON key");
         return true;
     };
     auto result = Json::parse(input, check, strict);

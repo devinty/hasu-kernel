@@ -239,6 +239,43 @@ static std::vector<int> distribute(const std::vector<int> &weights, int total) {
     return counts;
 }
 
+// Allocate minima first, then redistribute only the overflow from
+// capped groups. Each non-final pass saturates at least one group.
+Json bounded_quotas(const Json &request,const Progress &progress) {
+    int total=bounded_integer(request.at("total"),0,1000000);
+    const auto &groups=request.at("groups");
+    require(groups.is_array() && groups.size()<=128,"invalid bounded groups");
+    std::vector<int> counts,weights,ceilings;
+    int remaining=total;
+    for (const auto &group : groups) {
+        require(group.is_object(),"invalid bounded group");
+        int low=bounded_integer(group.value("min",Json(0)),0,total);
+        int high=bounded_integer(group.value("max",Json(total)),low,1000000);
+        int weight=bounded_integer(group.value("weight",Json(1)),0,10000);
+        if (group.value("excluded",false)) {
+            require(!low,"excluded group has a minimum");
+            high=0;
+        }
+        require(low<=remaining,"minimum quotas exceed total");
+        remaining-=low;
+        counts.push_back(low);
+        weights.push_back(high==low?0:weight);
+        ceilings.push_back(high);
+    }
+    while (remaining) {
+        progress.report(total-remaining,total);
+        auto shares=distribute(weights,remaining);
+        for (size_t i=0;i<shares.size();++i) {
+            int amount=std::min(ceilings[i]-counts[i],shares[i]);
+            counts[i]+=amount;
+            remaining-=amount;
+            if (counts[i]==ceilings[i]) weights[i]=0;
+        }
+    }
+    progress.report(total,total);
+    return counts;
+}
+
 Json quotas(const Json &request) {
     auto total = bounded_integer(request.at("total"), 0, 1000000);
     auto mode = request.value("mode", std::string("weighted"));

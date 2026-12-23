@@ -32,7 +32,11 @@ def call(key, op, request):
     wire = request if isinstance(request, bytes) else json.dumps(request).encode()
     output = ptr()
     timed(key, lambda: lib.hasu_call(db, op.encode(), wire, None, None, c.byref(output), None))
+    if key in ("compact", "full"):
+        result[key + "Bytes"] = len(c.string_at(output))
+    session = json.loads(c.string_at(output))["session"] if key == "practice" else None
     lib.hasu_free(output)
+    return session
 
 
 def record(i):
@@ -84,6 +88,23 @@ def run(path):
     if phase == "group" and size:
         groups = [{"section": "0"}] if size == 1 else [{"section": str(j)} for j in range(5)]
         call("group", "exam.start", {"count": min(30, size), "groups": groups})
+    if phase == "candidate":
+        call("full", "question.browse", {})
+        call("compact", "question.summaries", {})
+        call("evidence", "learning.hierarchy", {"now": 0})
+        if size:
+            call("detail", "question.detail", {"row": 1})
+            settings = {"count": min(30, size), "groups": [{}, {"section": "0"}]}
+            call("maximumPreview", "exam.maximumPreview", {"settings": settings})
+            rows = [{"row": i + 1, "revision": 1} for i in range(min(1000, size))]
+            call("bulk", "question.bulkApply", {"action": "patch", "fields": {"topic": "new"}, "rows": rows})
+    if phase == "history" and size:
+        # Four completed query sessions and one open grouped exam precede this phase.
+        for i in range(int(os.environ["HASU_HISTORY"])):
+            session = call("practice", "exam.practice", {"rows": [1]})
+            call("grade", "exam.complete", {"session": session, "responses": [{"selection": [i % 2]}]})
+        call("rowEvidence", "learning.evidence", {})
+        call("hierarchy", "learning.hierarchy", {"now": 0})
     if phase == "export":
         call("export", "question.export", {})
         call("exportWarm", "question.export", {})
@@ -98,7 +119,11 @@ else:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "mixed.sqlite"
         metrics = {"rows": size}
-        for phase in ["create", "query", "group", "export"]:
+        phases = ["create", "query", "group", "export"]
+        if "HASU_HISTORY" in os.environ:
+            metrics["extraSessions"] = int(os.environ["HASU_HISTORY"]) if size else 0
+            phases.extend(["candidate", "history"])
+        for phase in phases:
             args = [sys.executable, __file__, *sys.argv[1:3], phase, str(path)]
             trial = json.loads(subprocess.check_output(args))
             trial[phase + "Open"] = trial.pop("open")

@@ -34,7 +34,7 @@ int main(void) {
 
 static int guarded_workflow(void) {
     hasu_workspace *db = NULL;
-    if (hasu_open(":memory:", &db, NULL) != HASU_OK) return 1;
+    if (hasu_open("synthetic.sqlite", &db, NULL) != HASU_OK) return 1;
     const char *source = "{\"prompt\":\"Q\",\"type\":\"fill\",\"answer\":\"yes\"}";
     const char *edit = "{\"action\":\"patch\",\"fields\":{\"topic\":\"T\"},\"rows\":[{\"row\":1,\"revision\":1}]}";
     int failed =
@@ -53,10 +53,24 @@ static int guarded_workflow(void) {
         verify(db, "exam.resume", "{\"session\":1}", "\"elapsedMs\":20") ||
         verify(db, "exam.finish", "{\"session\":1,\"revision\":1}", "\"points\":1.0") ||
         verify(db, "exam.review", "{\"session\":1}", "\"states\":[\"correct\"]") ||
+        verify(db, "exam.scoring", "{\"session\":1}", "\"basis\":\"verifiedReplay\"") ||
+        verify(db, "learning.recommend", "{\"now\":0}", "insufficientEvidence") ||
         verify(db, "learning.hierarchy", "{\"now\":0}", "\"latestCorrect\":1") ||
         verify(db, "review.due", "{\"now\":0}", "[]") ||
         verify(db, "review.record", "{\"row\":1,\"now\":0,\"rating\":\"Again\"}", "\"due\":600000") ||
         verify(db, "review.due", "{\"now\":600000}", "\"row\":1");
+    hasu_close(db);
+    if (failed || hasu_open(":memory:", &db, NULL) != HASU_OK) return 1;
+    failed = verify(db, "workspace.inspect", "{\"path\":\"synthetic.sqlite\"}", "\"schema\":4") ||
+             verify(db, "workspace.backup", "{\"path\":\"synthetic.sqlite\",\"directory\":\"snapshot\"}",
+                    "\"requiresMigration\":false");
+    hasu_close(db);
+    if (failed || hasu_open("snapshot/workspace.sqlite", &db, NULL) != HASU_OK) return 1;
+    failed = verify(db, "workspace.health", "{}", "\"healthy\":true") ||
+             verify(db, "exam.review", "{\"session\":1}", "\"states\":[\"correct\"]") ||
+             verify(db, "study.read", "{\"id\":\"Plan\"}", "\"rows\":[1]") ||
+             verify(db, "review.read", "{\"row\":1}", "\"due\":600000") ||
+             verify(db, "question.detail", "{\"row\":1}", "\"revision\":2");
     hasu_close(db);
     return failed;
 }

@@ -156,3 +156,107 @@ membership, started another exam and deleted a row. The candidate then
 resumed a draft created before those changes and graded its original items.
 This establishes Kernel interoperability for the tested sequence. Desktop
 worker integration remains an independent acceptance gate.
+
+## Next-generation branch checks
+
+Linux x86-64, GCC 14.2, exact dependencies. Repeat each Debug and
+Release configuration with shared ON and OFF in separate empty folders.
+
+```sh
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build -j3
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$PWD/stage"
+cmake -G Ninja -S tests/consumer -B client -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/stage"
+cmake --build client
+ctest --test-dir client --output-on-failure
+build/kernel_hardening --stress
+```
+
+All four passed 3/3 and installed C 1/1. Release shared stress passed
+four formats of 10000 records. Debug static BUILD_TESTING=OFF also built.
+The extended historical harness ran against e7278a1, 6ff12c5, 24ce484,
+d88ea14 and Release shared in that order. On Linux it exits a child
+process from the final bulk callback and races two writers using pipes.
+This tests process failure, with no simulation of power loss.
+
+```sh
+flags="-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g1"
+cmake -G Ninja -S . -B san -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" -DCMAKE_EXE_LINKER_FLAGS=-no-pie
+cmake --build san -j2
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir san --output-on-failure
+g++ -std=c++20 -Iinclude -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -no-pie tests/mutate_requests.cpp san/libhasu_kernel.a -lsqlite3 -licuuc -o san/mutate
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 san/mutate
+```
+
+Sanitized CTest passed 3/3. Import mutation seed 30271 took 1678 ms
+for 1000 cases. New request mutation seed 9461 took 2127 ms for 5000
+cases with 1621 OK statuses including diagnostic reports. No findings.
+This bounded campaign checks ABI status and buffer handling. It cannot
+establish semantic correctness for every mutated input. System SQLite
+and ICU binaries were uninstrumented.
+
+Separate Debug static ThreadSanitizer CTest passed 3/3 in 39.65 s using
+the same sanitizer commands with a fresh directory and
+`-fsanitize=thread -fno-omit-frame-pointer -g1` for both languages,
+`-no-pie` for executable linking. No native ARM64, Windows or macOS
+run was performed for this branch.
+
+## Expanded candidate at 2e82499
+
+Run the following from the project root with the historical libraries
+built as above. The shell script collects the individual Linux commands
+into one reproducible run, leaving its build directory for inspection.
+
+```sh
+sh tests/verify_candidate.sh "$schema1" "$schema2" "$schema3" "$desktop"
+```
+
+Use e7278a1, 6ff12c5, 24ce484 and d88ea14 respectively. On Linux x86-64
+with GCC 14.2 the four clean configurations were first run at 8bc52c8.
+After the history changes each affected target was rebuilt in those trees.
+Debug and Release, each static and shared, passed CTest 3/3 and installed
+C consumer 1/1 with no warnings under -Wall -Wextra -Wpedantic. Both shared
+builds checked 75 wire examples, 19 focused tests, eight synchronized
+writer races and reader/backup isolation. Release shared passed stress
+with 10000 records in each of four formats. The independent oracle ran
+under LC_ALL=C with 1130 rational allocations, 125 generated overlapping
+cases, a 100-session sequence, numerical boundaries and 20 schedule checks.
+The separate design model passed. These results are from the individual
+commands. The consolidated shell wrapper was syntax checked separately.
+
+The embedded C test passed and the library-only build exposed the six
+hasu_ functions. Runtime dependencies were SQLite, ICU uc/data and system
+C/C++ runtime libraries. The historical binary sequence, downgrade checks,
+bulk write contention and rollback passed. recovery.py passed commit
+interruptions, migration retry for all three historical schemas, failed
+finish recovery, page limit, interrupted copy, collision and permission
+checks. These are controlled process failures on disposable workspaces.
+They do not establish power-loss durability or simulate every disk fault.
+
+For other native toolchains, configure the pinned dependencies and a fresh
+tree with testing enabled. Run `cmake -Dbuild=build -Dconfig=Release -P
+tests/portable.cmake` with the same generator and architecture defaults
+for the consumer. Repeat for static, shared and Debug. This stages and
+tests an installed C application under a path with Unicode and spaces.
+Linux Release shared passed with LC_ALL=C.UTF-8. Windows, macOS and
+Linux ARM64 require their own native runs. Verify filesystem link support
+and backup behavior independently on each deployment target.
+
+### Instrumented verification
+
+Separate Debug static builds passed 3/3 with address, undefined and
+float-cast-overflow instrumentation plus leak detection (33.36 seconds)
+and 3/3 with thread instrumentation (37.70 seconds). See
+[the script](tests/verify_candidate.sh) for all compiler, linker and
+runtime flags. System SQLite, ICU and other prebuilt libraries were
+uninstrumented. No sanitizer report occurred.
+
+| Address/undefined corpus | Seed | Cases | Observation | Duration ms |
+|---|---:|---:|---|---:|
+| Import mutations | 30271 | 1000 | 73 accepted | 1526 |
+| Request operations | 9461 | 10000 | 1851 OK including diagnostic reports | 2942 |
+| Stored snapshots | 981733 | 1000 | 949 storage rejections | 3037 |
+
+Mutations can leave valid input or alter opaque data. Acceptance counts
+are descriptive. The bounded campaign provides no exhaustive guarantee.

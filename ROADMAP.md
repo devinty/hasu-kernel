@@ -1,5 +1,26 @@
 # Desktop handoff and engine backlog
 
+## Current gates
+
+The schema 4 development branch implements compact browsing, import
+inspection, guarded bulk changes, matching, hierarchical and comparative
+evidence, exact groups, local practice planning, scoring review and
+workspace checks. See [checkpoint](NEXT.md), [contracts](API.md) and
+[verification](VERIFICATION.md) for scope and limits.
+
+1. Run the installed native consumer on each target platform. Exercise
+   backup publication and restart on the target filesystem. Keep existing
+   frontend pins until their independent workflow checks pass.
+2. Profile sparse scans and long histories on target devices. Keep the
+   original session data authoritative. Benchmark any proposed index
+   against older schema 4 writers and cancellation before adoption.
+3. Review the [separate designs](EVOLUTION.md) before implementing
+   persistent grading, dynamic sets, enforced deadlines or interchange.
+
+## Historical baseline and original gap analysis
+
+The following records the earlier work plan. See the current gates above.
+
 Desktop's integration target remains **d88ea14db58c57c1a82daa4aadc81b6a58b79e07**.
 Keep its [workflow contracts](API.md#desktop-workflow-candidate) as the
 baseline. The [refinement contracts](REFINEMENT.md) are an independent

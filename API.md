@@ -4,7 +4,7 @@ Release 0.1.0-alpha.1 uses ABI 1. Call hasu_abi_version before using the library
 
 hasu_open takes a NUL-terminated UTF-8 filesystem path or :memory:. Close a successfully opened handle once with hasu_close. Null close/free is allowed. Clients serialize calls sharing one handle and ensure no call is in flight during close. Separate handles can run on separate threads. SQLite transactions serialize writers to the same database with a five-second lock wait.
 
-hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON. Both question.import and question.preview also accept JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions. Diagnostic text is for troubleshooting and can change. JSON library errors are mapped to bounded messages without echoing request tokens. A failure never transfers a successful response. Do not log private records.
+hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON. Question operations question.import, question.preview and question.inspectImport also accept JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions. Diagnostic text is for troubleshooting and can change. JSON library errors are mapped to bounded messages without echoing request tokens. A failure never transfers a successful response. Do not log private records.
 
 Handles are owned by callers. There is no internal worker queue or asynchronous close. A consumer can run a call on its own worker and let the callback read a thread-safe stop flag. Wait for return, release callback state and close only after the last call. Never destroy the handle from another thread during a call. No callbacks occur after return. The return status is the sole completion notification. Calling a function on a freed pointer is unsupported.
 
@@ -203,13 +203,16 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"kernel.capabilities":1,"question.browse":1,"exam.draw":1,"question.summaries":1,"question.detail":1,"question.inspectImport":1,"question.bulkPreview":1,"question.bulkApply":1,"question.bulkUndo":1,"exam.maximum":1,"exam.maximumPreview":1,"learning.hierarchy":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1"],"limits":{"page":1000,"searchBytes":4096,"exam":10000},"optional":{"streamingImport":false}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"attempt.history":1,"attempt.page":1,"blueprint.allocate":1,"blueprint.bounded":1,"concept.exact":1,"concept.link":1,"concept.list":1,"exam.checkpoint":1,"exam.complete":1,"exam.draw":1,"exam.drawPreview":1,"exam.finish":1,"exam.maximum":1,"exam.maximumPreview":1,"exam.open":1,"exam.practice":1,"exam.preview":1,"exam.result":1,"exam.resume":1,"exam.review":1,"exam.scoring":1,"exam.start":1,"exam.startPlan":1,"kernel.capabilities":1,"learning.analytics":1,"learning.breakdown":1,"learning.compare":1,"learning.equivalence":1,"learning.evidence":1,"learning.hierarchy":1,"learning.plan":1,"learning.recommend":1,"profile.list":1,"profile.save":1,"question.browse":1,"question.bulkApply":1,"question.bulkPreview":1,"question.bulkUndo":1,"question.delete":1,"question.detail":1,"question.duplicates":1,"question.export":1,"question.facets":1,"question.import":1,"question.inspectImport":1,"question.list":1,"question.page":1,"question.patch":1,"question.preview":1,"question.query":1,"question.restore":1,"question.revise":1,"question.revisions":1,"question.similar":1,"question.summaries":1,"review.due":1,"review.rate":1,"review.read":1,"review.record":1,"review.schedule":1,"review.workload":1,"study.create":1,"study.delete":1,"study.edit":1,"study.get":1,"study.list":1,"study.read":1,"study.remove":1,"study.replace":1,"study.save":1,"study.summary":1,"workspace.backup":1,"workspace.health":1,"workspace.inspect":1,"workspace.summary":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1","adaptive-v2","daily","incorrect","blank","unseen","ungraded","firstWrong","latestWrong","due","lowEvidence","balanced","confidentWrong"],"limits":{"page":1000,"searchBytes":4096,"exam":10000,"bulk":2000,"diagnostics":100,"inspectionBytes":67108864,"matchingGroups":128,"matchingRows":200000,"matchingEdges":1000000,"comparisonRows":500000,"similarityCandidates":4096,"study":10000,"healthFindings":1000},"optional":{"streamingImport":false,"persistentManualGrades":false,"unicodeFolding":true,"snapshotRevisionLookup":true}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
-Version 1 denotes the initial documented behavior. This is a selective
-registry, not a complete dispatch table. Groups are namespaces. Selection
-names describe existing ordered greedy, adaptive and seeded draw behavior.
+Version 1 denotes the initial documented behavior. The registry lists every supported operation.
+[Wire examples](examples.jsonl) include a complete request and response for each.
+Run tests/examples.py against a shared library to check the examples.
+They follow one synthetic workspace in sequence. Reacquire tokens on
+your own handle. Timestamps and tokens vary between runs. Groups are namespaces. Selection
+names include the exam policies and the practice selectors documented below.
 Limits are inclusive maxima. Older builds can reject discovery with NOT_FOUND.
 
 ### Compact bank reads
@@ -248,7 +251,7 @@ This cancellable dry run returns OK even for document errors. Check errors
 before importing. A document failure returns null counts and may leave
 format unknown. Unresolved includes invalid rows, indices sample up to
 100 valid but ineligible rows. Findings are capped at 100, for example
-`{"code":"missingClassification","index":0,"field":"topic","severity":"warning"}`.
+`{"code":"missingClassification","index":0,"path":[],"field":"topic","severity":"warning"}`.
 Index is zero-based discovery order or null at document scope.
 Errors include invalidDocument, missingPrompt, inputLimit (64 MiB),
 unsupportedType and invalidTolerance. Warnings include missingClassification,
@@ -349,3 +352,183 @@ before now regardless of eligibility. Current graded counts the intersection
 with rows graded under that path. Sessions and rows can span groups,
 so use total for deduplicated counts. Cancellation polls during session,
 bank and group iteration. Memory grows with distinct path/row pairs.
+
+Inspection paths are zero-based child ordinals through arrays and ordered
+objects, starting at [] for the parsed root. JSON Lines and CSV are parsed
+as arrays. Object ordinals keep potentially sensitive keys private.
+invalidRecord identifies non-object records, missingPrompt includes
+leaves with options but no prompt and invalidContext warns on unsupported
+structured parent labels. An inspection also stops at 200000 rows,
+64 MiB cumulative inherited contexts or 2000000 occurrences of comma,
+colon, opening brace/bracket and newline combined (even inside strings).
+These conservative dry-run limits leave normal import unchanged.
+
+## Duplicate analysis
+
+question.duplicates takes optional category (default delivered), after
+(default 0) and limit (1–1000, default 100). Active rows only. Reissue
+after edits. Ordered maps compare complete serialized keys in O(n log n)
+comparisons. Up to 500000 rows and 128 MiB of distinct comparison text.
+ExternalId (wire spelling externalId) compares literal id values except null and the empty string
+with their JSON types. Source (source) compares ordered preserved records,
+excluding wrapper context. Neither proves equivalent grading.
+Delivered compares eligible projections with exact prompt, scenario,
+canonical response type, classification, rubric, marks, numerical
+tolerance, sorted choices and sorted answers resolved to choice text.
+Typed answers retain exact spelling. Duplicate choice labels are excluded.
+Conflict compares the same visible prompt, scenario, type and options
+with different resolved keys regardless of classification or marks.
+A conflict is a review candidate. Nothing is merged or deleted.
+
+learning.equivalence accepts learning.hierarchy inputs. Its
+current-delivered-v1 policy assigns each row to the smallest current
+equivalent row ID including tombstones. Unmatched rows keep their ID.
+Historical positions are processed in completion then item order.
+Current coverage counts active groups once and due if any member is due.
+Historical paths are retained. Current regrouping can change after edits,
+so this is retrospective analysis. Default row evidence is unchanged.
+
+## Advanced authoring query
+
+question.query returns the question.summaries shape. All fields are optional.
+Use limit, after and token as for summaries. Unknown fields are invalid.
+Filters combine by AND. Each of exam, section, topic and type accepts
+a string or up to 256 alternatives (empty matches nothing). Other filters
+include study (set name), id (exact serialized source id), deleted (default
+false), eligible, unresolved (inverse eligibility), missing (any blank
+classification), duplicate (active delivered groups), attempted (presented
+in a completed session), graded, first and latest (correct or wrong),
+confidentWrong (latest graded wrong with Certain confidence) and due
+(requires now in UTC ms, inclusive). History uses completion order.
+Search uses the same literal ICU fold as browse, with optional contains
+and scope prompt (default), choices, explanation or all. No normalization.
+Sort is row (default), reverse, classification (exam/section/topic),
+prompt (UTF-8 bytes), recent (newest completed presentation first) or
+due (earliest first, unscheduled last). Ties use ascending row. Row modes
+seek directly. Other modes scan matches with a bounded ordered page and
+reconstruct the pivot by ID. Limit serialized filters to 64 KiB and retained
+order labels to 16 MiB. Tokens include filters, so keep them private.
+
+## Review and organization guards
+
+review.read requires row. review.rate additionally requires the token
+from that read and the normal rating and now values. Both return row,
+schedule (null if unrated) and token. Tokens are row and handle specific.
+Reopening, writes and even rolled-back writes may require a fresh read.
+A stale token or hidden row conflicts. A missing row returns NOT_FOUND.
+The final callback is before commit. Explicit client timestamps can
+regress as in review.record. No automatic exam rating is performed.
+
+study.edit requires id, study.read token and action. Insert (insert) takes
+rows and zero-based position. Remove (remove) takes current rows to drop.
+Reorder requires a permutation, replace takes the full new order and
+union appends missing members of other in their original order. Action
+identifiers are lowercase. Union preserves hidden references. Existing
+hidden members can stay or be explicitly removed. No operation deletes
+questions. Duplicate rows and results over 10000 members are invalid.
+Returns the updated study.read shape. study.summary requires id and now.
+Available means active and eligible. Due and evidence counts cover active
+members. Lists identify missing, hidden and unresolved members by row.
+
+## Local planning
+
+learning.plan requires now (UTC ms). Optional limit is 1–10000 (default
+20). Exam, section and topic string filters (lowercase keys), study and
+exclude (up to 1000 complete [exam,section,topic] paths) select eligible
+active rows. Up to 500000 candidates. identity defaults to row, or use
+delivered to suppress equivalent rows after ranking. Evidence remains
+per row. The default daily policy selects due rows by due time then ID,
+latest mistakes and unseen items, with no other backfill. dueBudget and
+weakBudget apply to daily. maxNew limits unseen rows in all policies.
+Each defaults to limit and accepts 0–10000. Rows already due cannot bypass
+their budget in daily. Shortfall is unused total capacity.
+
+Other policy values are incorrect (ever wrong), blank (ever blank),
+unseen, ungraded, firstWrong, latestWrong, confidentWrong, due,
+lowEvidence (path with fewer than minimum graded rows), balanced and
+adaptive-v2. A completed blank or pending item counts as presented.
+Rank by latest Certain mistake, latest mistake, due, unseen, descending
+failure count, oldest last presentation, then ID. Interleave one row
+per current path each round. For adaptive-v2, when total presentations
+among candidates modulo three equals two, unseen takes precedence.
+For exact order use exam.practice. Pass a nonempty plan to exam.startPlan
+on the same handle. It checks token, ordered IDs and generation, then
+revalidates eligibility and optional marking. Refresh after conflicts.
+
+learning.recommend uses the same scope, now and limit with row identity.
+Returns up to 1000 suggestions in path order plus total. Reasons are
+explicit product rules. minimum defaults to 5 unique graded rows
+(1–10000). Below that only insufficientEvidence and factual counts or
+coverage flags apply. percent defaults to 70 (0–100), compared strictly
+against first or latest correct over graded, and graded over available.
+Repeated errors means at least two failures. Pass the suggested plan
+to learning.plan. These operations make no writes or scientific claims.
+
+## Results
+
+exam.scoring takes session. Missing sessions return NOT_FOUND and open
+sessions conflict. This read-only operation returns the original result.
+It replays the stored snapshot, responses and marking and verifies every
+aggregate field before providing single-item contributions. When replay
+does not reconcile, basis is unavailable and items is null. Verified
+replay identifies consistency with this scoring policy, without asserting
+historical algorithm provenance. A partial rule deduction is the raw
+extra-choice penalty before the zero floor. Percent divides stored points
+by maximum, accuracy divides correct by correct plus wrong. Undefined
+ratios are null. Older snapshots without sourceRevisions report
+unknownRevision. New snapshots identify the exact question revision.
+An explanation string is read from that version in the live row or archive.
+A missing string is absent. Current edits never supply historical text.
+
+## Deep health
+
+workspace.health reads the open schema-4 workspace. Optional limit 1–1000
+(default 100) bounds returned findings. Codes identify SQLite integrity,
+references, identity, projection drift, revision chains, snapshot array and
+response validation, review shape, profile JSON shape, set membership and
+concept link order. Row is a local integer identifier (0 for file-level
+findings, SQLite rowid for profiles and sets). Structural read failures
+can still return STORAGE. Reprojection differences can reflect an older
+parser. The check makes no repairs, does not replay every historical
+marking rule, and cannot substitute for a verified backup or inspection
+of an unopened file.
+
+## Period comparison
+
+learning.compare requires before and after, each with nonnegative UTC ms
+from (inclusive) and until (exclusive), from less than until. Optional
+study restricts both periods to the set's current membership. Windows
+can overlap. First and latest use completion sequence, even under clock
+regression. Change is after minus before. Coverage divides currently
+active graded rows by active rows, repeatShare divides repeated grades by
+all grades. Null denominators propagate to changes. Each period provides
+explicit confidence counts for Guessing, Unsure and Certain. Missing
+confidence contributes only to general evidence. No significance or
+readiness estimate is inferred.
+
+## Bounded blueprints
+
+blueprint.bounded takes total (0–1000000) and up to 128 groups. Each
+group reserves min (default 0), is capped by max (default total) and
+has weight (0–10000, default 1). excluded true forces zero and forbids
+a positive minimum. Distribute the residual by largest remainder with
+input-order ties. Cap each share and redistribute overflow among groups
+with room. Insufficient positive capacity is INVALID. Maximum operations
+also accept settings mode bounded and per-group exam (in addition to
+section and topic). Bounds allocate target counts before matching.
+They do not let the matcher relax quotas after seeing the bank.
+On exam.maximumPreview request guarded true for a handle generation
+token, then pass token alongside unchanged settings to exam.maximum.
+An intervening write conflicts. The token checks generation, not settings.
+
+## Local lexical suggestions
+
+question.similar requires an active row and optionally after (default 0),
+limit (1–100, default 20) and percent (50–100, default 80). It scans
+up to 4096 other active rows in ascending order per call and returns
+next as the next after value, or null. Compare distinct, same-type prompt
+strings by Jaccard overlap of case-sensitive whitespace-separated tokens.
+Target prompt maximum is 16384 UTF-8 bytes. Longer candidates are skipped
+and counted. Choices and raw resolved key differences are flags only.
+Numbers and negation remain tokens. A high score can still indicate
+opposite meanings. No suggestions enter grouping or grading.

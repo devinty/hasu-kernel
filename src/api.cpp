@@ -1,7 +1,13 @@
-#include "engine.hpp"
+#include "analysis.hpp"
+#include "storage.hpp"
 #include <sqlite3.h>
 #include <unicode/unistr.h>
 #include <algorithm>
+#include <cerrno>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <stdio.h>
+#endif
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -11,14 +17,7 @@
 #include <random>
 #include <string_view>
 
-struct hasu_workspace {
-    uint64_t instance = 0;
-    sqlite3 *db = nullptr;
-    ~hasu_workspace() { sqlite3_close(db); }
-};
-
-namespace {
-using namespace hasu;
+namespace hasu {
 
 void check(sqlite3 *db, int code) {
     if (code != SQLITE_OK)
@@ -41,39 +40,6 @@ Json stored_json(const char *data, int length) {
         throw Failure(HASU_STORAGE, failure.what());
     }
 }
-
-class Statement {
-    sqlite3 *db;
-    sqlite3_stmt *stmt = nullptr;
-public:
-    Statement(sqlite3 *db, const char *sql) : db(db) {
-        check(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
-    }
-    Statement(const Statement &) = delete;
-    Statement &operator=(const Statement &) = delete;
-    ~Statement() { sqlite3_finalize(stmt); }
-    void bind(int position, const std::string &value) {
-        check(db, sqlite3_bind_text64(stmt, position, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
-    }
-    void bind(int position, int64_t value) {
-        check(db, sqlite3_bind_int64(stmt, position, value));
-    }
-    bool row() {
-        auto code = sqlite3_step(stmt);
-        if (code == SQLITE_ROW)
-            return true;
-        if (code != SQLITE_DONE)
-            check(db, code);
-        return false;
-    }
-    void reset() { check(db, sqlite3_reset(stmt)); }
-    int64_t integer(int column) { return sqlite3_column_int64(stmt, column); }
-    Json json(int column) {
-        const auto *data = reinterpret_cast<const char *>(sqlite3_column_text(stmt, column));
-        const auto length = sqlite3_column_bytes(stmt, column);
-        return stored_json(data, length);
-    }
-};
 
 class Transaction {
     sqlite3 *db;
@@ -236,8 +202,24 @@ Json protect(const Json &request, bool backup, const Progress &progress) {
         fs::remove(root, ec);
         throw;
     }
-    fs::rename(temporary, final, ec);
-    if (ec) throw Failure(HASU_STORAGE, "cannot publish backup");
+    // A competing creator may have occupied the final name while we
+    // copied pages. Never replace an existing directory entry.
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if (::renameat2(AT_FDCWD, temporary.c_str(), AT_FDCWD, final.c_str(), RENAME_NOREPLACE))
+        ec = std::error_code(errno, std::generic_category());
+#else
+    fs::create_hard_link(temporary, final, ec);
+    if (!ec) {
+        std::error_code cleanup;
+        fs::remove(temporary, cleanup);
+    }
+#endif
+    if (ec) {
+        std::error_code cleanup;
+        fs::remove(temporary, cleanup);
+        fs::remove(root, cleanup);
+        throw Failure(ec == std::errc::file_exists ? HASU_CONFLICT : HASU_STORAGE, "cannot publish backup");
+    }
     return result;
 }
 
@@ -301,25 +283,6 @@ void initialize(sqlite3 *db) {
     transaction.commit();
 }
 
-template<class Visit>
-void scan_bank(sqlite3 *db, const Progress &progress, bool projected, Visit visit) {
-    Statement count(db, "SELECT count(*) FROM question WHERE deleted=0");
-    count.row();
-    auto total = count.integer(0);
-    progress.report(0, total);
-    Statement read(db, projected ? "SELECT id,projection FROM question WHERE deleted=0 ORDER BY id"
-                                 : "SELECT id,payload FROM question WHERE deleted=0 ORDER BY id");
-    uint64_t scanned = 0;
-    while (read.row()) {
-        auto item = read.json(1);
-        if (!item.is_object())
-            throw Failure(HASU_STORAGE, "invalid question record");
-        bool stop = visit(read.integer(0), std::move(item));
-        progress.report(++scanned, total);
-        if (stop) break;
-    }
-}
-
 template<class Accept>
 Json read_bank(sqlite3 *db, const Progress &progress, bool projected, Accept accept) {
     Json rows = Json::array();
@@ -339,10 +302,14 @@ void validate_question(const Json &question) {
     for (const auto *field : {"exam", "section", "topic"}) {
         require(!question.contains(field) || question.at(field).is_string(), "classification must be a string");
     }
-    auto options = choices(question);
-    require(options.is_array() && std::all_of(options.begin(), options.end(), [](const Json &value) {
-        return value.is_string();
-    }), "choices must be an array of strings");
+    // Absent choices yield the known default string list (or an empty
+    // list). Inspect explicit choices by reference, including on replay.
+    if (question.contains("choices")) {
+        const auto &options = question.at("choices");
+        require(options.is_array() && std::all_of(options.begin(), options.end(), [](const Json &value) {
+            return value.is_string();
+        }), "choices must be an array of strings");
+    }
     if (question.contains("tolerance")) {
         auto tolerance = question.at("tolerance").get<double>();
         require(std::isfinite(tolerance) && tolerance >= 0, "invalid tolerance");
@@ -352,6 +319,7 @@ void validate_question(const Json &question) {
 struct Inspection {
     std::string format = "unknown";
     Json findings = Json::array();
+    std::vector<size_t> path;
     size_t total = 0, errors = 0, retained = 0;
     std::set<std::string> ids, delivered;
 
@@ -359,7 +327,7 @@ struct Inspection {
         ++total;
         errors += fatal;
         if (findings.size() < 100)
-            findings.push_back({{"code",code},{"index",index},{"field",field},
+            findings.push_back({{"code",code},{"index",index},{"path",path},{"field",field},
                                 {"severity",fatal ? "error" : "warning"}});
     }
 
@@ -407,34 +375,73 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     using Context = std::shared_ptr<const Json>;
     struct Row { const Json *original; Context context; };
     std::vector<Row> rows;
+    std::vector<std::vector<size_t>> locations;
+    size_t inheritedBytes = 0;
     auto collect = [&](auto &&visit, const Json &node, const Context &context, int depth) -> void {
         require(depth < 128, "question collection nesting is too deep");
-        require(node.is_array() || node.is_object(), "question collection contains a non-object");
-        if (node.is_array()) {
-            for (const auto &child : node)
-                visit(visit, child, context, depth + 1);
+        auto record = [&](const Json *value) {
+            if (inspection) {
+                require(rows.size() < 200000, "inspection limit");
+                locations.push_back(inspection->path);
+            }
+            rows.push_back({value, context});
+            if (rows.size() % 256 == 0) progress.report(0, 0);
+        };
+        auto child = [&](const Json &value, const Context &parent, size_t position) {
+            if (inspection) inspection->path.push_back(position);
+            visit(visit, value, parent, depth+1);
+            if (inspection) inspection->path.pop_back();
+        };
+        if (!node.is_array() && !node.is_object()) {
+            require(inspection, "question collection contains a non-object");
+            inspection->add("invalidRecord",rows.size(),"record",true);
+            record(nullptr);
             return;
         }
-        if (!source_prompt(node).empty()) {
-            rows.push_back({&node, context});
-            if (rows.size() % 256 == 0) progress.report(0, 0);
+        if (node.is_array()) {
+            for (size_t i=0;i<node.size();++i) child(node[i],context,i);
+            return;
+        }
+        try {
+            if (!source_prompt(node).empty()) {
+                record(&node);
+                return;
+            }
+        } catch (const Failure &failure) {
+            if (!inspection || std::string_view(failure.what()) != "missing question prompt") throw;
+            inspection->add("missingPrompt",rows.size(),"prompt",true);
+            record(nullptr);
             return;
         }
         auto fields = project_context(node);
+        if (inspection) {
+            for (auto name : {"exam","section","topic","scenario","domain","module"}) {
+                if (node.contains(name) && node.at(name).is_structured() &&
+                    (node.at(name).is_array() || fields.at(std::string_view(name)=="domain" ? "section" :
+                     std::string_view(name)=="module" ? "topic" : name) == ""))
+                    inspection->add("invalidContext",nullptr,name);
+            }
+        }
         for (const auto &[field, value] : context->items())
             if (fields.at(field) == "") fields[field] = value;
+        if (inspection) {
+            inheritedBytes += fields.dump().size();
+            require(inheritedBytes <= 67108864, "inspection limit");
+        }
         Context inherited = std::make_shared<Json>(std::move(fields));
-        if (node.contains("questions")) {
-            visit(visit, node.at("questions"), inherited, depth + 1);
-        } else {
-            bool collection = false;
-            for (const auto &child : node) {
-                if (child.is_object() || child.is_array()) {
-                    collection = true;
-                    visit(visit, child, inherited, depth + 1);
-                }
+        bool collection = false;
+        const bool explicitChildren = node.contains("questions");
+        size_t position = 0;
+        for (auto it=node.begin();it!=node.end();++it,++position) {
+            if (explicitChildren ? it.key()=="questions" : it->is_structured()) {
+                child(*it,inherited,position);
+                collection = true;
             }
-            require(collection, "expected a question or collection");
+        }
+        if (!collection) {
+            require(inspection, "expected a question or collection");
+            inspection->add("missingPrompt",rows.size(),"prompt",true);
+            record(nullptr);
         }
     };
     progress.report(0, 0);
@@ -445,6 +452,13 @@ Json import_questions(sqlite3 *db, const Json &input, const Progress &progress, 
     size_t done = 0, available = 0;
     Json unresolved = Json::array();
     for (const auto &row : rows) {
+        if (inspection) {
+            inspection->path = locations.at(done);
+            if (!row.original) {
+                progress.report(++done, rows.size());
+                continue;
+            }
+        }
         SourceWarnings warnings;
         auto projection = project_question(*row.original, inspection ? &warnings : nullptr);
         auto inherited = Json::object();
@@ -491,7 +505,14 @@ Json inspect_import(sqlite3 *db, const char *input, const Progress &progress) {
     Inspection inspection;
     progress.report(0,0);
     try {
-        if (std::strlen(input) > 64 * 1024 * 1024)
+        // Bound separator-heavy documents before building the DOM. Count
+        // even quoted delimiters conservatively across all three formats.
+        size_t separators = 0, bytes = 0;
+        for (const char *p=input; *p && bytes <= 67108864 && separators <= 2000000; ++p) {
+            separators += *p==',' || *p=='[' || *p=='{' || *p=='\n' || *p==':';
+            if (++bytes % 65536 == 0) progress.report(0,0);
+        }
+        if (bytes > 67108864 || separators > 2000000)
             inspection.add("inputLimit",nullptr,"document",true);
         else {
             auto parsed = parse_import(input, progress, &inspection.format);
@@ -500,8 +521,7 @@ Json inspect_import(sqlite3 *db, const char *input, const Progress &progress) {
         }
     } catch (const Failure &failure) {
         if (failure.status != HASU_INVALID) throw;
-        inspection.add(std::string_view(failure.what()) == "missing question prompt" ?
-                       "missingPrompt" : "invalidDocument",nullptr,"document",true);
+        inspection.add(std::string_view(failure.what()) == "inspection limit" ? "inputLimit" : "invalidDocument",nullptr,"document",true);
     } catch (const Json::exception &) {
         inspection.add("invalidDocument",nullptr,"document",true);
     }
@@ -676,6 +696,13 @@ void validate_settings(const Json &settings) {
     require(sum == count, "blueprint did not allocate all questions");
 }
 
+void validate_draft_response(const Json &item, const Json &response) {
+    auto selected = validate_response(item, response);
+    require(!response.contains("grade"), "cannot grade a draft");
+    if (response.value("skipped", false))
+        require(selected.empty() && !response.value("checked", false), "skipped response must be blank");
+}
+
 void check_snapshot(const Json &snapshot) {
     if (!snapshot.contains("items") || !snapshot.at("items").is_array() || snapshot.at("items").empty() ||
         !snapshot.contains("rows") || !snapshot.at("rows").is_array() ||
@@ -690,6 +717,16 @@ void check_snapshot(const Json &snapshot) {
         }
         for (const auto &item : snapshot.at("items")) validate_question(item);
         validate_marking(snapshot.at("marking"), true);
+        if (snapshot.contains("draft")) {
+            const auto &items=snapshot.at("items"), &draft=snapshot.at("draft");
+            const auto &responses=draft.at("responses");
+            require(responses.is_array() && responses.size()==items.size() &&
+                    static_cast<uint64_t>(nonnegative_integer(draft.at("position")))<items.size() &&
+                    nonnegative_integer(draft.at("revision"))>0,"invalid draft");
+            nonnegative_integer(draft.at("elapsedMs"));
+            for (size_t i=0;i<items.size();++i)
+                validate_draft_response(items.at(i),responses.at(i));
+        }
     } catch (const Failure &) {
         throw Failure(HASU_STORAGE, "invalid session snapshot data");
     } catch (const Json::exception &) {
@@ -709,41 +746,21 @@ void check_lengths(const Json &result, const Json &responses, const Json &rows) 
     }
 }
 
-template<class Visit>
-void each_attempt(sqlite3 *db, const Progress &progress, Visit visit, bool sequence = false) {
-    Statement count(db, "SELECT count(*) FROM session WHERE result IS NOT NULL");
-    count.row();
-    auto total = count.integer(0);
-    progress.report(0, total);
-    uint64_t done = 0;
-    Statement read(db, sequence ?
-                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL ORDER BY completion_order" :
-                       "SELECT id,result,responses,snapshot FROM session WHERE result IS NOT NULL "
-                       "ORDER BY json_extract(result,'$.completedAt'),completion_order");
-    while (read.row()) {
-        auto snapshot = read.json(3);
-        check_snapshot(snapshot);
-        auto result = read.json(1);
-        auto responses = read.json(2);
-        const auto &rows = snapshot.at("rows");
-        check_lengths(result, responses, rows);
-        try {
-            nonnegative_integer(result.at("completedAt"));
-            visit(Json{{"session", read.integer(0)}, {"result", result}, {"responses", responses}, {"rows", rows}}, snapshot.at("items"));
-        } catch (const Json::exception &) {
-            throw Failure(HASU_STORAGE, "invalid attempt data");
-        } catch (const Failure &failure) {
-            throw Failure(HASU_STORAGE, failure.what());
-        }
-        progress.report(++done, total);
-    }
-}
-
 Json save_session(sqlite3 *db, const Json &selected, const Json &ids, const Json &marking,
                   const Json &savedSettings, const Json &view) {
+    // Schema 4 writers archive payloads on every mutation. Reference the
+    // exact source revision rather than copying unbounded explanations.
+    Statement revision(db,"SELECT revision FROM question WHERE id=?");
+    Json versions=Json::array();
+    for (const auto &row : ids) {
+        revision.bind(1,nonnegative_integer(row));
+        if (!revision.row()) throw Failure(HASU_STORAGE,"missing question at start");
+        versions.push_back(revision.integer(0));
+        revision.reset();
+    }
     Statement save(db, "INSERT INTO session(snapshot) VALUES(?)");
     save.bind(1, Json{{"items", selected}, {"rows", ids}, {"marking", marking},
-                      {"settings", savedSettings}}.dump());
+                      {"settings", savedSettings},{"sourceRevisions",std::move(versions)}}.dump());
     save.row();
     return {{"session", sqlite3_last_insert_rowid(db)}, {"questions", view}};
 }
@@ -806,6 +823,11 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
         require(!settings.value("archived", false), "profile is archived");
         settings = portable_settings(settings);
     }
+    if (optimal && settings.value("mode","")=="bounded") {
+        auto quotas=bounded_quotas({{"total",settings.value("count",Json(1))},{"groups",settings.at("groups")}},progress);
+        for (size_t i=0;i<quotas.size();++i) settings["groups"][i]["quota"]=quotas.at(i);
+        settings["mode"]="manual";
+    }
     validate_settings(settings);
     int count = settings.value("count", 1);
     auto types = settings.value("types", Json::array());
@@ -822,6 +844,8 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
     auto counts = group_counts(groups, settings.value("mode", std::string("equal")), count);
     if (optimal) {
         require(!adaptive && groups.size() <= 128, "invalid maximum matching settings");
+        for (const auto &group : groups)
+            require(!group.contains("exam") || group.at("exam").is_string(),"invalid group exam");
         std::vector<std::vector<int64_t>> pools(groups.size());
         size_t edges = 0, overlap = 0, candidates = 0;
         auto collect = [&](int64_t id, Json item) {
@@ -829,7 +853,7 @@ Json start(sqlite3 *db, const Json &request, const Progress &progress, bool prev
             size_t before = edges;
             for (size_t g=0; g<groups.size(); ++g) {
                 const auto &filter = groups.at(g);
-                if (matches(item,filter,"section") && matches(item,filter,"topic")) {
+                if (matches(item,filter,"exam") && matches(item,filter,"section") && matches(item,filter,"topic")) {
                     require(++edges <= 1000000, "matching edge limit");
                     pools[g].push_back(id);
                 }
@@ -974,11 +998,7 @@ Json checkpoint(sqlite3 *db, int64_t id, Json &snapshot, const Json &request, co
     if (snapshot.contains("draft"))
         require(elapsed >= snapshot.at("draft").at("elapsedMs"), "elapsed time cannot decrease");
     for (size_t i = 0; i < items.size(); ++i) {
-        const auto &response = responses.at(i);
-        auto selected = validate_response(items.at(i), response);
-        require(!response.contains("grade"), "cannot grade a draft");
-        if (response.value("skipped", false))
-            require(selected.empty() && !response.value("checked", false), "skipped response must be blank");
+        validate_draft_response(items.at(i),responses.at(i));
         progress.report(i + 1, items.size());
     }
     snapshot["draft"] = {{"revision", revision + 1}, {"responses", responses},
@@ -1096,108 +1116,6 @@ Json analytics(sqlite3 *db, const Progress &progress) {
     return {{"graded", graded}, {"correct", correct}, {"attemptedRows", lastGraded.size()},
             {"twoSuccessStreakRows", mastered}, {"confidence", calibration},
             {"retention", {{"graded", spaced}, {"correct", retained}}}};
-}
-
-struct EvidenceGroup {
-    struct Outcome { int64_t grades = 0; bool first = false, latest = false; };
-    std::map<int64_t,Outcome> seen;
-    int64_t sessions = 0, lastSession = 0, correct = 0, wrong = 0, blank = 0, pending = 0;
-    int64_t active = 0, available = 0, due = 0, covered = 0;
-
-    void observe(int64_t session, int64_t id, const Json &state) {
-        if (lastSession != session) {
-            lastSession = session;
-            ++sessions;
-        }
-        auto &row = seen[id];
-        if (state == "blank") ++blank;
-        else if (state == "pending") ++pending;
-        else {
-            row.latest = state == "correct";
-            if (row.grades++ == 0) row.first = row.latest;
-            if (row.latest) ++correct;
-            else ++wrong;
-        }
-    }
-
-    Json report() const {
-        int64_t graded = 0, first = 0, latest = 0, improved = 0, declined = 0;
-        for (const auto &[id,row] : seen) {
-            if (!row.grades) continue;
-            ++graded;
-            first += row.first;
-            latest += row.latest;
-            improved += !row.first && row.latest;
-            declined += row.first && !row.latest;
-        }
-        auto ratio = [](int64_t n, int64_t d) -> Json {
-            return d ? Json(static_cast<double>(n)/static_cast<double>(d)) : Json(nullptr);
-        };
-        return {{"sessions",sessions},{"presentations",correct+wrong+blank+pending},
-                {"correct",correct},{"wrong",wrong},{"blank",blank},{"pending",pending},
-                {"graded",correct+wrong},{"uniquePresented",seen.size()},{"uniqueGraded",graded},
-                {"firstCorrect",first},{"latestCorrect",latest},{"improved",improved},{"declined",declined},
-                {"repeatGrades",correct+wrong-graded},{"accuracy",ratio(correct,correct+wrong)},
-                {"firstAccuracy",ratio(first,graded)},{"latestAccuracy",ratio(latest,graded)},
-                {"current",{{"active",active},{"eligible",available},{"due",due},{"graded",covered}}}};
-    }
-};
-
-Json hierarchy(sqlite3 *db, const Json &request, const Progress &progress) {
-    auto from = nonnegative_integer(request.value("from",Json(0)));
-    auto until = nonnegative_integer(request.value("until",Json(INT64_MAX)));
-    auto now = nonnegative_integer(request.at("now"));
-    require(from < until && now <= 253402300799999LL,"invalid evidence times");
-    auto by = request.value("by",std::string("topic"));
-    require(by=="exam" || by=="section" || by=="topic" || by=="type","invalid dimension");
-    std::map<std::vector<std::string>,EvidenceGroup> groups;
-    EvidenceGroup total;
-    auto group = [&](const Json &item) -> EvidenceGroup & {
-        std::vector<std::string> path;
-        if (by == "type") path.push_back(kind(item));
-        else for (auto name : {"exam","section","topic"}) {
-            path.push_back(item.value(name,std::string()));
-            if (by == name) break;
-        }
-        return groups[path];
-    };
-    each_attempt(db,progress,[&](const Json &attempt,const Json &items) {
-        const auto &result = attempt.at("result");
-        auto time = nonnegative_integer(result.at("completedAt"));
-        if (time < from || time >= until) return;
-        auto session = nonnegative_integer(attempt.at("session"));
-        for (size_t i=0;i<items.size();++i) {
-            auto id = nonnegative_integer(attempt.at("rows").at(i));
-            const auto &state = result.at("states").at(i);
-            total.observe(session,id,state);
-            group(items.at(i)).observe(session,id,state);
-        }
-    },true);
-    Statement read(db,"SELECT q.id,q.projection,coalesce(r.payload,'null') FROM question q "
-                      "LEFT JOIN review r ON r.question=q.id WHERE q.deleted=0 ORDER BY q.id");
-    while (read.row()) {
-        auto item = read.json(1), schedule = read.json(2);
-        bool usable = eligible(item);
-        if (!schedule.is_null() && (!schedule.contains("due") || !schedule.at("due").is_number_integer() ||
-                schedule.at("due") < 0 || (schedule.at("due").is_number_unsigned() &&
-                schedule.at("due").get<uint64_t>() > INT64_MAX)))
-            throw Failure(HASU_STORAGE,"invalid review schedule");
-        bool due = !schedule.is_null() && schedule.at("due").get<int64_t>() <= now;
-        for (auto *bucket : {&total,&group(item)}) {
-            ++bucket->active;
-            bucket->available += usable;
-            bucket->due += due;
-            auto it = bucket->seen.find(read.integer(0));
-            bucket->covered += it != bucket->seen.end() && it->second.grades;
-        }
-        if (total.active % 256 == 0) progress.report(total.active,0);
-    }
-    Json output = Json::array();
-    for (const auto &[path,bucket] : groups) {
-        output.push_back({{"path",path},{"evidence",bucket.report()}});
-        if (output.size() % 256 == 0) progress.report(output.size(),0);
-    }
-    return {{"by",by},{"total",total.report()},{"groups",std::move(output)}};
 }
 
 Json evidence(sqlite3 *db, const Json &request, const Progress &progress) {
@@ -1339,21 +1257,6 @@ void fold_text(sqlite3_context *context, int, sqlite3_value **args) noexcept {
     }
 }
 
-struct ScanProgress {
-    sqlite3 *db;
-    const Progress &progress;
-    bool cancelled = false;
-    ScanProgress(sqlite3 *db, const Progress &progress) : db(db), progress(progress) {
-        if (progress.callback)
-            sqlite3_progress_handler(db, 4096, [](void *context) {
-                auto &scan = *static_cast<ScanProgress *>(context);
-                scan.cancelled = scan.progress.callback(scan.progress.context, 0, 0) != 0;
-                return static_cast<int>(scan.cancelled);
-            }, this);
-    }
-    ~ScanProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
-};
-
 Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhanced, bool facets, bool compact = false) {
     require(request.is_object(), "expected page settings");
     int limit = bounded_integer(request.value("limit", Json(100)), 1, 1000);
@@ -1426,16 +1329,7 @@ Json page(sqlite3 *db, const Json &request, const Progress &progress, bool enhan
         if (facets)
             items.push_back({{"label", read.json(0)}, {"count", read.integer(1)}});
         else if (compact) {
-            auto item = read.json(2);
-            const auto &prompt = item.at("prompt").get_ref<const std::string &>();
-            size_t end = std::min<size_t>(160, prompt.size());
-            while (end && end < prompt.size() && (prompt[end] & 0xc0) == 0x80) --end;
-            items.push_back({{"row",read.integer(0)}, {"revision",read.integer(1)},
-                             {"preview",prompt.substr(0,end)}, {"promptBytes",prompt.size()},
-                             {"truncated",end < prompt.size()}, {"type",kind(item)},
-                             {"exam",item.value("exam","")}, {"section",item.value("section","")},
-                             {"topic",item.value("topic","")}, {"optionCount",choices(item).size()},
-                             {"eligible",eligible(item)}, {"deleted",request.value("deleted",false)}});
+            items.push_back(summary(read.integer(0),read.integer(1),read.json(2),request.value("deleted",false)));
         } else
             items.push_back({{"row", read.integer(0)}, {"revision", read.integer(1)},
                              {"question", read.json(2)}, {"context", read.json(3)}});
@@ -1744,19 +1638,24 @@ Json attempts(sqlite3 *db, const Json &request, const Progress &progress) {
 
 Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &request, const Progress &progress) {
     auto db = workspace.db;
+    if (op == "question.duplicates") return duplicates(db,request,progress);
+    if (op == "learning.equivalence") return hierarchy(db,request,progress,true);
+    if (op == "question.query") return query(workspace,request,progress);
+    if (op == "review.read") return guarded_review(workspace,request,progress,false);
+    if (op == "review.rate") return guarded_review(workspace,request,progress,true);
+    if (op == "study.summary") return set_summary(db,request,progress);
+    if (op == "study.edit") return set_edit(workspace,request,progress);
+    if (op == "learning.recommend") return planning(workspace,request,progress,true);
+    if (op == "learning.plan") return planning(workspace,request,progress,false);
+    if (op == "exam.startPlan") return start_plan(workspace,request,progress);
+    if (op == "exam.scoring") return scoring(db,request,progress);
+    if (op == "workspace.health") return health(db,request,progress);
+    if (op == "learning.compare") return compare(db,request,progress);
+    if (op == "blueprint.bounded") return bounded_quotas(request,progress);
+    if (op == "question.similar") return similar(db,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
-        return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
-                {"groups", {"kernel","workspace","question","profile","study","blueprint",
-                            "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
-                              {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
-                              {"exam.maximum",1},{"exam.maximumPreview",1},{"learning.hierarchy",1}}},
-                {"formats", {"json","jsonl","csv"}},
-                {"types", {"choice","truefalse","fill","numerical","descriptive"}},
-                {"selection", {"greedy","adaptive","seeded","maximum-v1"}},
-                {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
-                {"optional", {{"streamingImport",false}}}};
+        return capabilities();
     }
     if (op == "question.bulkPreview" || op == "question.bulkApply" || op == "question.bulkUndo")
         return bulk(db,request,op == "question.bulkPreview",op == "question.bulkUndo",progress);
@@ -1829,8 +1728,13 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "exam.open") return open_exams(db, request, progress);
     if (op == "exam.maximum" || op == "exam.maximumPreview") {
         require(!request.contains("excludeSeen") || request.contains("seed"), "excludeSeen requires a seed");
-        return start(db,request.at("settings"),progress,op == "exam.maximumPreview",
-                     request.contains("seed") ? &request : nullptr,true);
+        auto token=generation(workspace)+"#maximum";
+        if (request.contains("token") && request.at("token")!=token)
+            throw Failure(HASU_CONFLICT,"refresh maximum preview");
+        auto result=start(db,request.at("settings"),progress,op == "exam.maximumPreview",
+                          request.contains("seed") ? &request : nullptr,true);
+        if (op=="exam.maximumPreview" && request.value("guarded",false)) result["token"]=token;
+        return result;
     }
     if (op == "exam.draw" || op == "exam.drawPreview")
         return start(db, request.at("settings"), progress, op == "exam.drawPreview", &request);
@@ -1855,7 +1759,10 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
         Statement read(db, "SELECT payload FROM review WHERE question=?");
         read.bind(1, row);
         auto input = request;
-        input["previous"] = read.row() ? read.json(0) : Json::object();
+        if (read.row()) {
+            input["previous"]=read.json(0);
+            check_schedule(input.at("previous"));
+        } else input["previous"]=Json::object();
         auto next = schedule(input);
         Statement save(db, "INSERT INTO review VALUES(?,?) ON CONFLICT(question) DO UPDATE SET payload=excluded.payload");
         save.bind(1, row);
@@ -1948,6 +1855,8 @@ hasu_status boundary(char **error, Action action) noexcept {
 }
 }
 
+using namespace hasu;
+
 uint32_t hasu_abi_version(void) { return 1; }
 const char *hasu_version(void) { return HASU_VERSION; }
 
@@ -1987,13 +1896,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         const bool importing = op == "question.import" || op == "question.preview";
         if (importing) progress.report(0, 0);
         const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);
-        const bool write = op == "question.bulkApply" || op == "question.bulkUndo" ||
-                           op == "study.create" || op == "study.replace" || op == "study.remove" ||
-                           op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
-                           op == "study.save" || op == "study.delete" || op == "exam.practice" ||
-                           op == "question.import" || op == "profile.save" || op == "exam.start" ||
-                           op == "exam.maximum" || op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
-                           op == "exam.complete" || op == "review.record" || op == "concept.link";
+        const bool write = writes_workspace(op);
         Transaction transaction(workspace->db, write);
         Output buffer(nullptr, &std::free);
         if (op == "question.export")

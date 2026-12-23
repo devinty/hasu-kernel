@@ -27,7 +27,7 @@ during parsing. There is no callback during lock waits or the final ABI transfer
    directory and a new child name. Existing directories conflict. The Kernel
    pins a read transaction, copies via sqlite3_backup in 128-page steps,
    checks schema, quick_check, foreign keys and stored JSON syntax, and
-   renames the closed copy to workspace.sqlite. Initial progress is (0,0),
+   publishes the closed copy without replacing workspace.sqlite. Initial progress is (0,0),
    then pages copied and total. Verification has no callback. Ignore incomplete
    files after failure or process termination. Only accept a successful call.
    Writes committed after the read snapshot are excluded. Source and copy
@@ -237,3 +237,67 @@ threading, buffer ownership and tokens are unchanged. No schema change or
 eligibility cache. This filter parses candidate projections and may scan
 many rows. Older builds ignore the unknown field. Gate use on a verified
 commit. Legacy question.page has no eligibility filter.
+
+## Optional schema 4 workflow
+
+1. Inspect the workspace and make a snapshot backup in a trusted private
+   directory before testing. Keep the original closed when restoring.
+   Existing schema 4 needs no migration. Follow the earlier migration
+   procedure for schemas 1–3. Check kernel.capabilities with {} after
+   opening a handle. On NOT_FOUND retain the legacy integration.
+2. Use question.inspectImport on raw source. Surface errors before import.
+   After import, request question.summaries and fetch question.detail
+   on demand. Use existing question.facets for counts. Keep cursors on
+   the same handle and discard them on mutation. Prepare bulk edits from
+   explicit row revisions and preserve the returned undo object locally.
+3. Keep study.create/read/replace for ordered memberships. Use
+   exam.maximumPreview and exam.maximum with the same settings for
+   overlapping quotas. Preview never reserves rows. Refresh on CONFLICT.
+4. Resume and checkpoint by draft revision, then finish the saved draft.
+   Keep authoring detail and inspection separate from learner views.
+   Review via exam.review. No new historical explanations are inferred.
+5. Use learning.hierarchy for first and latest unique accuracy alongside
+   response accuracy. Continue review.workload, review.due and explicit
+   review.record. The latter is still unguarded. Test two windows editing
+   one bank, a stale draft, a cancelled bulk edit and a restored copy
+   before adopting a new pin. No Desktop pin change is included.
+Backup publication uses Linux no-replace rename when available and exclusive hard-link creation elsewhere. The fallback requires a filesystem supporting hard links. The parent and newly created directory must remain private and trusted throughout the operation.
+
+## Consumer adoption
+
+Start with an in-memory handle or the intended open workspace. Call
+`kernel.capabilities` with `{}` and check the desired name in features
+for contract version 1. Keep the legacy path on HASU_NOT_FOUND. See
+[all request and response pairs](examples.jsonl) and [limits](API.md).
+
+- **Authoring** — Inspect before atomic import. Use question.query for
+  combined filters and ordering. Restart pagination after a filter or
+  generation change. Facets use their own supported filter set. Confirm
+  bulkPreview conflicts before bulkApply. Keep the exact undo descriptor.
+  Review duplicate, conflicting and lexical candidates manually.
+- **Setup** — Validate saved members with study.summary and apply tokened
+  study.edit. Choose blueprint.bounded for caps. Existing greedy allocation
+  can underfill overlapping quotas. Use maximumPreview and maximum where
+  exact feasibility matters. Seeded draws remain a distinct policy.
+- **Active session** — Keep responses and positions in snapshot order.
+  Serialize checkpoint and finish using the returned revision. After a
+  conflict resume and reconcile explicitly. Legacy exam.complete bypasses
+  draft protection. Use one protocol per session. Elapsed time is supplied
+  by the client. Persist elapsed progress before pausing. Reconcile time
+  locally after restart, including offline and accommodated periods. Never
+  infer automatic submission from a clock adjustment or an expired timer.
+- **Review** — Read exam.scoring only after submission. Handle unavailable
+  replay, pending items, unknown revisions and missing explanations.
+  Retry mistakes or blanks through explicit practice. Never substitute a
+  current answer or explanation for unavailable historical content.
+- **Learning** — Show sample counts and null denominators. Present repeated,
+  first and latest accuracy independently. Label current retrospective
+  equivalence separately from historical paths. Use learning.compare
+  for UTC windows and learning.recommend for inspectable reasons.
+- **Queue** — Preview learning.plan, show shortages and refresh on a stale
+  exam.startPlan. Use review.read then review.rate for an explicit rating.
+  Refresh on conflict. Existing review.record remains unguarded.
+- **Storage** — Inspect unopened files before migration. Take a verified
+  backup in a trusted directory, open a separate copy, check workspace.health
+  and verify expected counts, history and resumable sessions. Preserve
+  originals through recovery. Join workers before closing a handle.

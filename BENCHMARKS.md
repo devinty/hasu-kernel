@@ -238,3 +238,184 @@ Python is a test client and is not required by the library.
 Debug shared kernel_integrity serializes both parsed responses with compact
 JSON. For 100 fill rows with 8192 metadata bytes each, full browse used
 846351 bytes and summaries used 32769 bytes (96.1% smaller). Token length varies.
+
+## Schema 4 next-generation branch
+
+Linux x86-64 AMD EPYC sandbox, four visible CPUs, about 4 GiB RAM,
+GCC 14.2 Release shared. Base 174baef and candidate library f87092a.
+Run once per size in a new temporary database. Times measure individual
+ABI calls in milliseconds unless marked warm (median of five for search).
+Peak KiB is Linux process VmHWM including Python and buffers. Phases run
+in separate processes. These are observations without confidence bounds.
+The grouped early-fill outlier in the baseline and small differences in
+unchanged export code warrant repeated measurements before inference.
+
+```sh
+python3 tests/mixed.py /path/to/base/libhasu_kernel.so 100000
+for n in 0 1 100 1000 10000 50000 100000; do
+    HASU_HISTORY=1000 python3 tests/mixed.py build/libhasu_kernel.so "$n"
+done
+```
+
+| 100k metric | Base | Candidate | Change |
+|---|---:|---:|---:|
+| import | 3981.513 | 4092.088 | +2.8% |
+| start | 3.394 | 3.192 | -6.0% |
+| group | 11.732 | 3.792 | -67.7% |
+| pageWarm | 0.29 | 0.302 | +4.1% |
+| substringWarm | 85.365 | 88.31 | +3.4% |
+| export | 680.043 | 717.641 | +5.5% |
+| createPeakKiB | 214588 | 214480 | -0.1% |
+| groupPeakKiB | 25692 | 25896 | +0.8% |
+| exportPeakKiB | 60584 | 60320 | -0.4% |
+
+| rows | compact | detail | maximumPreview | bulk | rowEvidence | hierarchy |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.077 | — | — | — | — | — |
+| 1 | 0.111 | 0.076 | 0.096 | 9.412 | 62.347 | 50.475 |
+| 100 | 1.061 | 0.08 | 0.525 | 10.094 | 55.26 | 50.8 |
+| 1000 | 1.008 | 0.084 | 4.719 | 97.504 | 55.046 | 58.008 |
+| 10000 | 1.111 | 0.154 | 53.711 | 95.034 | 56.504 | 143.907 |
+| 50000 | 0.985 | 0.151 | 258.917 | 97.082 | 51.674 | 310.125 |
+| 100000 | 0.965 | 0.14 | 506.808 | 93.915 | 57.607 | 592.185 |
+
+At 100k, compact responses used 20049 bytes versus 41606 for 100 full
+mixed rows. Maximum preview requests 30 items split evenly across an
+unrestricted and a section-0 group. The full candidate phase peaked at
+46356 KiB. Bulk updates the topic on up to 1000 rows. History adds 1000
+single-item sessions repeating row 1 with alternating responses after
+four blank submissions and the topic edit. Before the edit and additional
+history the hierarchy scan took 525.26 ms. The history process peaked at
+27260 KiB. Final database size was 82010112 bytes including the extra
+writes. Avoid comparing that size to the unextended baseline. Neither
+the history shape nor these cold samples establish general latency bounds.
+
+## Expanded schema 4 workload
+
+Linux x86-64 AMD EPYC sandbox, four visible processors, 4 GiB RAM,
+GCC 14.2, Release shared, exact dependency pins. Mixed benchmark base
+174baef and 8bc52c8. The latter includes revision capture, expanded
+operations and validation. The parser and history optimization below followed
+this run. Medians across three fresh processes per metric (warm substring
+and page use each process's five-sample median). Individual measurements
+vary with filesystem and machine load. Timings are ms and process peaks
+are KiB, including Python and request buffers. No p95 from these triples.
+
+| 100000 mixed rows | Base | Expanded | Change |
+|---|---:|---:|---:|
+| import | 3974.635 | 4004.449 | +0.75% |
+| start | 3.273 | 3.077 | -5.99% |
+| group | 3.487 | 3.357 | -3.73% |
+| pageWarm | 0.29 | 0.301 | +3.79% |
+| substringWarm | 85.365 | 85.212 | -0.18% |
+| export | 683.636 | 683.635 | -0.00% |
+| createPeakKiB | 214540 | 214776 | +0.11% |
+| exportPeakKiB | 60552 | 61004 | +0.75% |
+
+### Independent workloads
+
+Run `python3 -B tests/scaling.py build/libhasu_kernel.so` on Linux.
+The harness uses a new temporary workspace per workload, child processes
+per phase and synthetic records. Timings exclude Python JSON decoding.
+At 100000 uniform rows the request was 16336531 bytes. Opening took
+3.138 ms, import 3544.696 ms (28211 rows/s), database size 49717248 bytes.
+Process RSS samples (KiB) were 24800 immediately after opening, 41324
+with the wire request, up to 130296 while parsing or discovering records,
+130328 after collection, up to 130520 while projecting and inserting, and
+130524 after serialization. ABI callbacks cannot separate parsing from
+discovery or insertion from projection. VmHWM includes the Python harness
+and allocator retention. None of these numbers isolate Kernel allocations.
+
+| Uniform query | Samples | Median ms | p95 ms | Max ms | Output bytes |
+|---|---:|---:|---:|---:|---:|
+| question.summaries | 40 | 0.85 | 0.964 | 1.015 | 21711 |
+| question.detail | 40 | 0.029 | 0.048 | 0.058 | 202 |
+| question.query | 1 | 268.518 | — | 268.518 | 129 |
+| question.facets | 1 | 665.908 | — | 665.908 | 943 |
+| exam.start | 40 | 2.12 | 2.3 | 3.492 | 5128 |
+| exam.draw | 1 | 7.511 | — | 7.511 | 5232 |
+| exam.maximum | 1 | 584.337 | — | 584.337 | 5128 |
+| exam.complete | 1 | 1.262 | — | 1.262 | 707 |
+| exam.review | 1 | 1.165 | — | 1.165 | 6308 |
+| review.workload | 1 | 4.411 | — | 4.411 | 38 |
+
+Reopen took 0.529 ms. The query case scans all scopes for a
+missing literal. Facets include eligibility. Eight overlapping groups each
+match every row. Query process peak reached 110544 KiB. Cancellation
+at callback 5 during a no-match scan took 0.072 ms
+from the request to return in one observation. It is not a latency bound.
+
+| Workload | Rows | Operation | ms | Phase peak KiB |
+|---|---:|---|---:|---:|
+| audit | 100000 | workspace.health | 1922.062 | 36968 |
+| backup | 100000 | workspace.backup | 895.443 | 26632 |
+| duplicates | 100000 | question.duplicates | 584.217 | 35040 |
+| duplicates | 100000 | learning.equivalence | 1053.365 | 35040 |
+| sparse | 100000 | exam.maximumPreview | 474.475 | 47436 |
+| unicode | 10000 | unicodeMatch | 1.322 | 25948 |
+| unicode | 10000 | question.query | 15.863 | 25948 |
+| long | 1000 | question.browse | 10.588 | 26956 |
+| long | 1000 | question.summaries | 1.247 | 26956 |
+| unresolved | 10000 | question.summaries | 4.896 | 25436 |
+| unresolved | 10000 | exam.start | 2.585 | 25436 |
+| revisions | 1000 | question.revisions | 4.07 | 25412 |
+
+The duplicate bank has 128 exact groups. The sparse bank has one rare
+section member per thousand. Unicode searches include a folded match
+and a no-match scan. The long bank adds a 300-line explanation per row.
+The unresolved bank has one keyed row in ten. Revisions reads a history
+after 1000 edits. Additional scenarios use tests/mixed.py at 0, 1, 100,
+1000, 10000, 50000 and 100000 rows as above.
+
+| Rows | Sessions | Width | Repeat pool | Move every | Hide every | Evidence | Hierarchy | Recommend | Plan | Adaptive |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 100 | 1 | 1 | 0 | 0 | 1.747 | 7.066 | 6.488 | 6.453 | 7.972 |
+| 10000 | 1000 | 1 | 1 | 0 | 0 | 16.59 | 63.526 | 62.219 | 63.069 | 83.84 |
+| 10000 | 1000 | 30 | 300 | 100 | 10 | 217.541 | 257.196 | 248.553 | 243.717 | 271.807 |
+| 10000 | 1000 | 30 | 10000 | 0 | 0 | 220.012 | 272.205 | 261.753 | 263.514 | 289.777 |
+
+All history cells are single observations in ms. A move changes row 1's
+topic periodically during submission. Hiding affects every nth row after
+submission. Zero disables that mutation. These are workload costs, not
+claims about arbitrary hardware. No evidence cache was introduced.
+
+### Completion-order validation
+
+Run `python3 -B tests/history_scan.py before.so candidate.so` with Release
+shared builds of 8bc52c8 and 2e82499. The script duplicates one synthetic
+submitted snapshot in a disposable database to isolate scan costs. There
+are 3000 sessions of 30 rows each. It checks all 90000 grades and 30
+distinct graded rows. Five measured calls per build follow one warm-up.
+
+SQLite EXPLAIN QUERY PLAN changed from a session_chronology scan with
+a temporary B-tree sort to a session_completion_order range search.
+SQL alone went from 33.699 to 13.127 ms median. An earlier index-only
+experiment failed to improve the complete operation (533.756 to 553.825
+ms). With reduced copies and JSON key allocations the full validated
+call measured 535.636 to 513.111 ms, a 4.2% reduction in that run.
+Parsing still dominates. Timings include the harness and local I/O.
+
+### Final runtime check
+
+Run `python3 -B tests/mixed.py build/libhasu_kernel.so 100000` three
+times for each revision. The baseline is the same three observations as
+the expanded workload above. Candidate measurements were taken after
+sanitizer jobs exited. These runs were separated in time. Small changes
+can reflect host variation. Times are medians in ms and memory is process
+peak KiB, including the harness.
+
+| Mixed metric | 174baef | 2e82499 | Change |
+|---|---:|---:|---:|
+| import | 3974.635 | 4041.895 | +1.69% |
+| start | 3.273 | 3.382 | +3.33% |
+| group | 3.487 | 3.686 | +5.71% |
+| pageWarm | 0.29 | 0.295 | +1.72% |
+| substringWarm | 85.365 | 90.115 | +5.56% |
+| export | 683.636 | 682.923 | -0.10% |
+| createPeakKiB | 214540 | 214656 | +0.05% |
+| exportPeakKiB | 60552 | 60668 | +0.19% |
+
+Run `python3 -B tests/migration_cost.py candidate.so schema1.so schema2.so schema3.so`
+using the historical libraries in VERIFICATION.md. For 10000 synthetic
+rows the respective single migration opens took 76.915, 76.759 and
+42.922 ms. Each migrated export matched its legacy source.
