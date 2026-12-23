@@ -4,7 +4,7 @@ Release 0.1.0-alpha.1 uses ABI 1. Call hasu_abi_version before using the library
 
 hasu_open takes a NUL-terminated UTF-8 filesystem path or :memory:. Close a successfully opened handle once with hasu_close. Null close/free is allowed. Clients serialize calls sharing one handle and ensure no call is in flight during close. Separate handles can run on separate threads. SQLite transactions serialize writers to the same database with a five-second lock wait.
 
-hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON. Both question.import and question.preview also accept JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions. Diagnostic text is for troubleshooting and can change. JSON library errors are mapped to bounded messages without echoing request tokens. A failure never transfers a successful response. Do not log private records.
+hasu_call takes a case-sensitive name and NUL-terminated UTF-8 request. All operations accept JSON. Question operations question.import, question.preview and question.inspectImport also accept JSON Lines and CSV. Use {} for an empty request. The required response pointer and optional error pointer must address distinct variables. Outputs initialize to null. Free successful response JSON and optional failure text using hasu_free from the originating library. The error string can be absent on allocation failure. Branch on the numeric status. The C boundary contains C++ exceptions. Diagnostic text is for troubleshooting and can change. JSON library errors are mapped to bounded messages without echoing request tokens. A failure never transfers a successful response. Do not log private records.
 
 Handles are owned by callers. There is no internal worker queue or asynchronous close. A consumer can run a call on its own worker and let the callback read a thread-safe stop flag. Wait for return, release callback state and close only after the last call. Never destroy the handle from another thread during a call. No callbacks occur after return. The return status is the sole completion notification. Calling a function on a freed pointer is unsupported.
 
@@ -369,7 +369,7 @@ question.duplicates takes optional category (default delivered), after
 (default 0) and limit (1–1000, default 100). Active rows only. Reissue
 after edits. Ordered maps compare complete serialized keys in O(n log n)
 comparisons. Up to 500000 rows and 128 MiB of distinct comparison text.
-ExternalId (wire spelling externalId) compares literal nonblank id values
+ExternalId (wire spelling externalId) compares literal id values except null and the empty string
 with their JSON types. Source (source) compares ordered preserved records,
 excluding wrapper context. Neither proves equivalent grading.
 Delivered compares eligible projections with exact prompt, scenario,

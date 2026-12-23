@@ -125,3 +125,27 @@ Hierarchy aggregation reads validated snapshots in completion order.
 Classification paths are arrays, avoiding ambiguous concatenated labels.
 The active-row pass intersects present membership with historical grade
 identities. No history is rewritten, even when a source record moves.
+
+## Schema 4 module boundaries
+
+The C entry points and transaction dispatch remain in src/api.cpp.
+src/contracts.cpp lists public operations and their write flags.
+src/storage.hpp shares statement ownership and validated iteration across
+query, evidence, duplicates, planning, organization, results and health.
+Algorithms with independent tests such as matching remain separate from
+storage. No module creates a worker or an authoritative auxiliary cache.
+
+Completion-order scans specify the partial index predicate and check
+the visited count against all submitted sessions. A missing or invalid
+order fails the read. A single validated snapshot is passed to the visitor
+with moved response and result arrays. Aggregators may retain per-row
+state. Small JSON objects check the first sixteen names linearly and
+larger objects keep remaining names in an ordered set. Both collections
+are checked for later duplicates. The parser still materializes its input.
+
+Snapshot revision references use the existing row archive. Explicit
+question edits preserve row identity and advance revisions even on undo.
+Study membership and concept edges use local IDs across visibility changes.
+Read guards bind to a workspace handle and generation where specified.
+Question and draft revisions survive reopen. A new handle must refresh
+transient guards. See [contracts](API.md) for operation-specific rules.

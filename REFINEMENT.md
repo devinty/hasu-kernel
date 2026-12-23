@@ -262,3 +262,42 @@ commit. Legacy question.page has no eligibility filter.
    one bank, a stale draft, a cancelled bulk edit and a restored copy
    before adopting a new pin. No Desktop pin change is included.
 Backup publication uses Linux no-replace rename when available and exclusive hard-link creation elsewhere. The fallback requires a filesystem supporting hard links. The parent and newly created directory must remain private and trusted throughout the operation.
+
+## Consumer adoption
+
+Start with an in-memory handle or the intended open workspace. Call
+`kernel.capabilities` with `{}` and check the desired name in features
+for contract version 1. Keep the legacy path on HASU_NOT_FOUND. See
+[all request and response pairs](examples.jsonl) and [limits](API.md).
+
+- **Authoring** — Inspect before atomic import. Use question.query for
+  combined filters and ordering. Restart pagination after a filter or
+  generation change. Facets use their own supported filter set. Confirm
+  bulkPreview conflicts before bulkApply. Keep the exact undo descriptor.
+  Review duplicate, conflicting and lexical candidates manually.
+- **Setup** — Validate saved members with study.summary and apply tokened
+  study.edit. Choose blueprint.bounded for caps. Existing greedy allocation
+  can underfill overlapping quotas. Use maximumPreview and maximum where
+  exact feasibility matters. Seeded draws remain a distinct policy.
+- **Active session** — Keep responses and positions in snapshot order.
+  Serialize checkpoint and finish using the returned revision. After a
+  conflict resume and reconcile explicitly. Legacy exam.complete bypasses
+  draft protection. Use one protocol per session. Elapsed time is supplied
+  by the client. Persist elapsed progress before pausing. Reconcile time
+  locally after restart, including offline and accommodated periods. Never
+  infer automatic submission from a clock adjustment or an expired timer.
+- **Review** — Read exam.scoring only after submission. Handle unavailable
+  replay, pending items, unknown revisions and missing explanations.
+  Retry mistakes or blanks through explicit practice. Never substitute a
+  current answer or explanation for unavailable historical content.
+- **Learning** — Show sample counts and null denominators. Present repeated,
+  first and latest accuracy independently. Label current retrospective
+  equivalence separately from historical paths. Use learning.compare
+  for UTC windows and learning.recommend for inspectable reasons.
+- **Queue** — Preview learning.plan, show shortages and refresh on a stale
+  exam.startPlan. Use review.read then review.rate for an explicit rating.
+  Refresh on conflict. Existing review.record remains unguarded.
+- **Storage** — Inspect unopened files before migration. Take a verified
+  backup in a trusted directory, open a separate copy, check workspace.health
+  and verify expected counts, history and resumable sessions. Preserve
+  originals through recovery. Join workers before closing a handle.

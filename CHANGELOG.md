@@ -4,6 +4,13 @@
 
 ### Next-generation development branch
 
+- Compose bank filters and search scopes, compare exact keys and suggest lexical matches.
+- Edit ordered sets, guard review ratings and validate advisory plans at start.
+- Bound weighted quotas, compare periods, group evidence and explain recommendations.
+- Verify stored scores against snapshot replay and look up captured explanations.
+- Inspect health, reject invalid drafts and schedules, and publish backups without replacement.
+- Use indexed completion order for evidence and reduce transient JSON allocations.
+- Exercise all 75 wire contracts and expand process recovery, mutation and C consumer checks.
 - Discover contracts and inspect raw imports without writes.
 - Page compact summaries, fetch exact rows and reverse guarded bulk edits.
 - Opt into maximum feasible quota assignment and historical path evidence.

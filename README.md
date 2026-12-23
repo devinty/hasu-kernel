@@ -2,6 +2,12 @@
 
 Hasu Kernel is a headless C++20 library for user-owned question banks and examinations. Workspaces start empty. See [API](API.md) and [architecture](ARCHITECTURE.md).
 
+Start with `kernel.capabilities` on an open handle. The development branch
+adds guarded batch edits, exact quota feasibility, practice planning and
+learning evidence. [Replayable examples](examples.jsonl) cover every
+operation. See the [consumer walkthrough](REFINEMENT.md#consumer-adoption)
+and [verification status](NEXT.md) before adopting a new dependency pin.
+
     cmake -S . -B build -G Ninja
     cmake --build build
     ctest --test-dir build --output-on-failure
