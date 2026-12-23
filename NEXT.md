@@ -50,3 +50,4 @@ Health detected five seeded defects without writes. Debug CTest 3/3, 12 advanced
 Window comparison and explicit confidence calibration passed timestamp ties, clock regression and unspecified confidence checks.
 Bounded quota conservation and shortages passed 300 generated cases. Cross-exam constraints and guarded maximum preview tested.
 Lexical comparison passed numeric and negation fixtures. Next process interruption and backup tests.
+Recovery harness passed commit-hook termination in import, bulk, checkpoint, both completion protocols and real schema 1–3 upgrades. SQLite veto and page-limit failures, interrupted backup and retry checked.
