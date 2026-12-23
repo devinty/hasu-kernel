@@ -67,4 +67,6 @@ std::vector<std::vector<int64_t>> match_groups(const Json &counts,
 Json bounded_quotas(const Json &,const Progress &);
 Json quotas(const Json &request);
 Json schedule(const Json &request);
+bool writes_workspace(std::string_view name);
+Json capabilities();
 }

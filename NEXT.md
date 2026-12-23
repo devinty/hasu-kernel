@@ -53,3 +53,4 @@ Lexical comparison passed numeric and negation fixtures. Next process interrupti
 Recovery harness passed commit-hook termination in import, bulk, checkpoint, both completion protocols and real schema 1–3 upgrades. SQLite veto and page-limit failures, interrupted backup and retry checked.
 Backup publication collision tests preserved symlinks and files and returned conflicts. Read-only destination parent produced STORAGE.
 Eight process writer races and pinned WAL reader/backup against an unfinished import passed persisted checks.
+Centralized contract discovery and write flags. All 75 advertised operations exercised by tests/examples.py against examples.jsonl.

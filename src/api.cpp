@@ -1638,32 +1638,7 @@ Json dispatch(hasu_workspace &workspace, std::string_view op, const Json &reques
     if (op == "question.similar") return similar(db,request,progress);
     if (op == "kernel.capabilities") {
         require(request.is_object(), "expected discovery object");
-        return {{"abi", hasu_abi_version()}, {"release", hasu_version()}, {"schema", 4},
-                {"groups", {"kernel","workspace","question","profile","study","blueprint",
-                            "exam","attempt","learning","review","concept"}},
-                {"features", {{"kernel.capabilities",1},
-                              {"question.similar",1},
-                              {"blueprint.bounded",1},
-                              {"learning.compare",1},
-                              {"workspace.health",1},
-                              {"exam.scoring",1},
-                              {"exam.startPlan",1},
-                              {"learning.plan",1},
-                              {"learning.recommend",1},
-                              {"study.edit",1},
-                              {"study.summary",1},
-                              {"review.rate",1},
-                              {"review.read",1},
-                              {"question.query",1},
-                              {"learning.equivalence",1},
-                              {"question.duplicates",1},{"question.browse",1},{"exam.draw",1},{"question.summaries",1},{"question.detail",1},{"question.inspectImport",1},
-                              {"question.bulkPreview",1},{"question.bulkApply",1},{"question.bulkUndo",1},
-                              {"exam.maximum",1},{"exam.maximumPreview",1},{"learning.hierarchy",1}}},
-                {"formats", {"json","jsonl","csv"}},
-                {"types", {"choice","truefalse","fill","numerical","descriptive"}},
-                {"selection", {"greedy","adaptive","seeded","maximum-v1"}},
-                {"limits", {{"page",1000},{"searchBytes",4096},{"exam",10000}}},
-                {"optional", {{"streamingImport",false}}}};
+        return capabilities();
     }
     if (op == "question.bulkPreview" || op == "question.bulkApply" || op == "question.bulkUndo")
         return bulk(db,request,op == "question.bulkPreview",op == "question.bulkUndo",progress);
@@ -1901,14 +1876,7 @@ hasu_status hasu_call(hasu_workspace *workspace, const char *operation, const ch
         const bool importing = op == "question.import" || op == "question.preview";
         if (importing) progress.report(0, 0);
         const auto input = importing ? parse_import(request_json, progress) : parse_json(request_json);
-        const bool write = op == "exam.startPlan" || op == "review.rate" || op == "study.edit" ||
-                           op == "question.bulkApply" || op == "question.bulkUndo" ||
-                           op == "study.create" || op == "study.replace" || op == "study.remove" ||
-                           op == "question.patch" || op == "question.revise" || op == "question.delete" || op == "question.restore" ||
-                           op == "study.save" || op == "study.delete" || op == "exam.practice" ||
-                           op == "question.import" || op == "profile.save" || op == "exam.start" ||
-                           op == "exam.maximum" || op == "exam.draw" || op == "exam.checkpoint" || op == "exam.finish" ||
-                           op == "exam.complete" || op == "review.record" || op == "concept.link";
+        const bool write = writes_workspace(op);
         Transaction transaction(workspace->db, write);
         Output buffer(nullptr, &std::free);
         if (op == "question.export")
