@@ -3,6 +3,11 @@
 #include <sqlite3.h>
 #include <unicode/unistr.h>
 #include <algorithm>
+#include <cerrno>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <stdio.h>
+#endif
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -197,8 +202,24 @@ Json protect(const Json &request, bool backup, const Progress &progress) {
         fs::remove(root, ec);
         throw;
     }
-    fs::rename(temporary, final, ec);
-    if (ec) throw Failure(HASU_STORAGE, "cannot publish backup");
+    // A competing creator may have occupied the final name while we
+    // copied pages. Never replace an existing directory entry.
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if (::renameat2(AT_FDCWD, temporary.c_str(), AT_FDCWD, final.c_str(), RENAME_NOREPLACE))
+        ec = std::error_code(errno, std::generic_category());
+#else
+    fs::create_hard_link(temporary, final, ec);
+    if (!ec) {
+        std::error_code cleanup;
+        fs::remove(temporary, cleanup);
+    }
+#endif
+    if (ec) {
+        std::error_code cleanup;
+        fs::remove(temporary, cleanup);
+        fs::remove(root, cleanup);
+        throw Failure(ec == std::errc::file_exists ? HASU_CONFLICT : HASU_STORAGE, "cannot publish backup");
+    }
     return result;
 }
 

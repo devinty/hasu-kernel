@@ -162,3 +162,46 @@ with tempfile.TemporaryDirectory() as folder:
             assert h("question.export") == before
         check(source)
         print("Interrupted schema", version, "migration and successful retry passed")
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    path = root / "bank.sqlite"
+    with Handle(candidate, path) as h:
+        h("question.import", prompt="fixture", type="fill", answer="ok")
+    with Handle(candidate, ":memory:") as utility:
+        for symlink in (False, True):
+            destination = root / ("link" if symlink else "collision")
+            sentinel = root / "sentinel"
+            sentinel.write_bytes(b"preserve")
+            final = destination / "workspace.sqlite"
+
+            @c.CFUNCTYPE(c.c_int32, Ptr, c.c_uint64, c.c_uint64)
+            def occupy(_, done, total):
+                if total and done == total:
+                    if symlink:
+                        final.symlink_to(sentinel)
+                    else:
+                        final.write_bytes(b"preserve")
+                return 0
+
+            output = Ptr()
+            request = json.dumps(dict(path=str(path), directory=str(destination))).encode()
+            status = candidate.hasu_call(utility.ptr, b"workspace.backup", request, occupy,
+                                         None, c.byref(output), None)
+            assert status == 6 and not output.value
+            assert final.is_symlink() == symlink and final.read_bytes() == b"preserve"
+            assert sentinel.read_bytes() == b"preserve"
+            assert not (destination / "incomplete.sqlite").exists()
+        locked = root / "locked"
+        locked.mkdir(mode=0o500)
+        try:
+            if os.geteuid() != 0:
+                try:
+                    utility("workspace.backup", path=str(path), directory=str(locked / "child"))
+                    raise AssertionError("backup unexpectedly published")
+                except RuntimeError as error:
+                    assert error.args[1] == 2
+        finally:
+            locked.chmod(0o700)
+    check(path)
+    print("Publication collisions and permissions passed")

@@ -27,7 +27,7 @@ during parsing. There is no callback during lock waits or the final ABI transfer
    directory and a new child name. Existing directories conflict. The Kernel
    pins a read transaction, copies via sqlite3_backup in 128-page steps,
    checks schema, quick_check, foreign keys and stored JSON syntax, and
-   renames the closed copy to workspace.sqlite. Initial progress is (0,0),
+   publishes the closed copy without replacing workspace.sqlite. Initial progress is (0,0),
    then pages copied and total. Verification has no callback. Ignore incomplete
    files after failure or process termination. Only accept a successful call.
    Writes committed after the read snapshot are excluded. Source and copy
@@ -261,3 +261,4 @@ commit. Legacy question.page has no eligibility filter.
    review.record. The latter is still unguarded. Test two windows editing
    one bank, a stale draft, a cancelled bulk edit and a restored copy
    before adopting a new pin. No Desktop pin change is included.
+Backup publication uses Linux no-replace rename when available and exclusive hard-link creation elsewhere. The fallback requires a filesystem supporting hard links. The parent and newly created directory must remain private and trusted throughout the operation.

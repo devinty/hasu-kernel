@@ -51,3 +51,4 @@ Window comparison and explicit confidence calibration passed timestamp ties, clo
 Bounded quota conservation and shortages passed 300 generated cases. Cross-exam constraints and guarded maximum preview tested.
 Lexical comparison passed numeric and negation fixtures. Next process interruption and backup tests.
 Recovery harness passed commit-hook termination in import, bulk, checkpoint, both completion protocols and real schema 1–3 upgrades. SQLite veto and page-limit failures, interrupted backup and retry checked.
+Backup publication collision tests preserved symlinks and files and returned conflicts. Read-only destination parent produced STORAGE.
