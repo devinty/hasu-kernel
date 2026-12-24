@@ -61,11 +61,16 @@ static int guarded_workflow(void) {
         verify(db, "review.due", "{\"now\":600000}", "\"row\":1");
     hasu_close(db);
     if (failed || hasu_open(":memory:", &db, NULL) != HASU_OK) return 1;
-    failed = verify(db, "workspace.inspect", "{\"path\":\"synthetic.sqlite\"}", "\"schema\":4") ||
+    failed = verify(db, "workspace.preflight", "{\"path\":\"synthetic.sqlite\"}", "\"status\":\"Compatible\"") ||
+             verify(db, "workspace.inspect", "{\"path\":\"synthetic.sqlite\"}", "\"schema\":4") ||
              verify(db, "workspace.backup", "{\"path\":\"synthetic.sqlite\",\"directory\":\"snapshot\"}",
-                    "\"requiresMigration\":false");
+                    "\"requiresMigration\":false") ||
+             verify(db, "workspace.verifyBackup", "{\"path\":\"snapshot/workspace.sqlite\"}", "\"verified\":true") ||
+             verify(db, "workspace.restore", "{\"path\":\"snapshot/workspace.sqlite\",\"directory\":\"restored\"}",
+                    "\"verified\":true") ||
+             verify(db, "workspace.migrate", "{\"path\":\"restored/workspace.sqlite\"}", "\"steps\":[]");
     hasu_close(db);
-    if (failed || hasu_open("snapshot/workspace.sqlite", &db, NULL) != HASU_OK) return 1;
+    if (failed || hasu_open("restored/workspace.sqlite", &db, NULL) != HASU_OK) return 1;
     failed = verify(db, "workspace.health", "{}", "\"healthy\":true") ||
              verify(db, "exam.review", "{\"session\":1}", "\"states\":[\"correct\"]") ||
              verify(db, "study.read", "{\"id\":\"Plan\"}", "\"rows\":[1]") ||

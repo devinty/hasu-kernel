@@ -2,7 +2,7 @@
 
 The C boundary dispatches to native C++ algorithms and SQLite. The database is the authoritative store. Schema 4 uses application ID 1212240725 and rejects foreign and unknown schemas. Schema 1 workspaces upgrade transactionally and use session ID to break legacy completion-time ties. Original question payloads, inherited context and derived scoring projections commit together. Workspace row IDs identify records independently of source IDs.
 
-Session snapshots hold the selected questions, settings and marking. Completion and response persistence commit atomically. The database also owns profiles, review schedules and concept links. A future complete migration must start with a user-authorized portable export, verify records and attempts and activate a new workspace only after commit.
+Session snapshots hold the selected questions, settings and marking. Completion and response persistence commit atomically. The database also owns profiles, review schedules and concept links. Update migrations require a complete snapshot and verified transaction. The consumer selects the active path.
 
 Kernel owns question data, import/export, marking, classification, allocation, session state, history and learning evidence. Motion owns generic visual contracts. Desktop owns presentation and workspace lifecycle.
 
@@ -78,14 +78,16 @@ long filtered scans cancellable even when no rows match.
 
 | Responsibility | Owner |
 | --- | --- |
-| ABI, workspace lifetime, SQLite statements, transactions, migrations, queries and operation dispatch | src/api.cpp |
+| ABI, workspace lifetime, queries and operation dispatch | src/api.cpp |
+| Connection setup, layout, preflight, migration, backup and restore | src/workspace.cpp |
+| Shared SQLite transaction and statement guards | src/storage.hpp |
 | Document parsing, source aliases, inherited context and scoring projection | src/import.cpp |
 | Eligibility, response validation, scoring, quotas and scheduling | src/engine.cpp |
 | Internal JSON, failure, callback and integer helpers | src/engine.hpp |
 | Independent workflow scheduling and shutdown | Consumer |
 
 Each connection enables and checks foreign keys and uses a five-second
-busy timeout. Kernel retains SQLite journaling and synchronization defaults.
+busy timeout except for nonwaiting preflight probes. Kernel retains SQLite journaling and synchronization defaults.
 The library assumes a thread-capable SQLite build. Separate handles may
 run concurrently. Writers acquire BEGIN IMMEDIATE. No callback may re-enter
 Kernel. Parsing polls take place before the transaction. A callback during a
@@ -149,3 +151,14 @@ Study membership and concept edges use local IDs across visibility changes.
 Read guards bind to a workspace handle and generation where specified.
 Question and draft revisions survive reopen. A new handle must refresh
 transient guards. See [contracts](API.md) for operation-specific rules.
+
+## Update boundary
+
+Maintenance uses isolated connections. The operation registry marks writes
+to the supplied handle. A path operation may write a separate file even
+when its registry entry is read-only for the calling handle. Preflight
+uses SQLite VFS reserved-lock checks and a transient shared probe of WAL
+writer slot zero on pinned SQLite 3.46.1. Revalidate that convention on
+SQLite or VFS changes. No immutable URI shortcut bypasses live WAL data.
+The host coordinates writer shutdown, retention, compatibility of older
+binaries and selection of the recovered path. No updater tables exist.

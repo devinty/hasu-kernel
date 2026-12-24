@@ -51,6 +51,14 @@ The current integration candidate retains the alpha version string, ABI 1
 and upgrades workspaces to schema 4. Back up before opening. Pin a verified Git commit for integration. See the
 [changelog](CHANGELOG.md) for validation changes and release gates.
 
+## Automatic update integration
+
+Before opening a user file, open `:memory:` and call `workspace.preflight`.
+Use the [Desktop decision table](COMPATIBILITY.md), [backup and recovery
+sequence](BACKUP.md) and [migration report](MIGRATION.md). See
+[verification and benchmark results](VERIFICATION.md). Kernel owns SQLite
+and remains independent of application installation and networking.
+
 ## Engine refinement candidate
 
 Desktop can continue using d88ea14. See the [separate API guide](REFINEMENT.md)

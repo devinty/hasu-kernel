@@ -85,6 +85,10 @@ constexpr Contract operations[] = {
     {"workspace.health", false},
     {"workspace.inspect", false},
     {"workspace.summary", false},
+    {"workspace.preflight", false},
+    {"workspace.verifyBackup", false},
+    {"workspace.restore", false},
+    {"workspace.migrate", false},
 };
 }
 
@@ -98,6 +102,11 @@ Json capabilities() {
     Json versions=Json::object();
     for (const auto &operation : operations) versions[operation.name]=1;
     return {{"abi",hasu_abi_version()},{"release",hasu_version()},{"schema",4},
+            {"compatibility",{{"minReadable",1},{"maxReadable",4},{"minWritable",4},{"maxWritable",4},
+                {"migrationPaths",{{1,2,3,4},{2,3,4},{3,4}}},{"reversible",false},
+                {"requiredFlags",Json::array()},{"readOnlyOpen",false},
+                {"backup",{"sqlite-online","manifest-v1","integrity","cancel"}},
+                {"recovery",{"verify","restore-new-directory","transactional-migration"}}}},
             {"groups",{"kernel","workspace","question","profile","study","blueprint",
                        "exam","attempt","learning","review","concept"}},
             {"features",std::move(versions)},{"formats",{"json","jsonl","csv"}},

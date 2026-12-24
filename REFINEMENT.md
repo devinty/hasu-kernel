@@ -26,9 +26,9 @@ during parsing. There is no callback during lock waits or the final ABI transfer
    `{"schema":2,"requiresMigration":true}`. Use a trusted private parent
    directory and a new child name. Existing directories conflict. The Kernel
    pins a read transaction, copies via sqlite3_backup in 128-page steps,
-   checks schema, quick_check, foreign keys and stored JSON syntax, and
+   checks schema, integrity_check, foreign keys and stored JSON syntax, and
    publishes the closed copy without replacing workspace.sqlite. Initial progress is (0,0),
-   then pages copied and total. Verification has no callback. Ignore incomplete
+   then pages copied and total. Verification can poll with (0,0). Ignore incomplete
    files after failure or process termination. Only accept a successful call.
    Writes committed after the read snapshot are excluded. Source and copy
    retain the original version. The checks cannot detect all semantic corruption.
@@ -36,9 +36,9 @@ during parsing. There is no callback during lock waits or the final ABI transfer
    after backup succeeds. hasu_open upgrades 1–3 atomically, now also checking
    references and JSON syntax before migration. Schema 4 opens still check
    layout without a full scan. A read-only handle is unsuitable for normal
-   open. Opening and migration cannot be cancelled through the ABI.
+   open. hasu_open cannot be cancelled. Use workspace.migrate for cancellable upgrades.
 4. On failure close all handles and inspect again. For rollback, keep the
-   backup intact. Run workspace.backup with the backup's workspace.sqlite
+   backup intact. Run workspace.restore with the verified backup's workspace.sqlite
    as source and a fresh restore directory. Inspect and select the new copy
    with a compatible binary. Never overwrite a live database, transplant WAL
    files or edit user_version. Opening a legacy copy with this build upgrades

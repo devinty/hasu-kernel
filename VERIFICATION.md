@@ -1,4 +1,77 @@
-# Refinement verification
+# Update compatibility verification
+
+Linux x86-64, SQLite 3.46.1, ICU 76.1, nlohmann_json 3.11.3. Fresh
+Debug and Release shared build trees and a Release static tree. Final
+source edits were rebuilt before testing. All three CTest targets
+(kernel_contract, kernel_hardening, kernel_integrity) and the separately
+installed C consumer passed in each. The public header is unchanged.
+The Release shared library exports the six original hasu_ functions.
+
+Debug static AddressSanitizer, UndefinedBehaviorSanitizer and float-cast
+overflow instrumentation passed all three tests with leak detection and
+halt-on-UB enabled. A separately linked instrumented C consumer passed
+the preflight, backup, verification, restore and migration workflow.
+A separate Debug static ThreadSanitizer build passed all three CTest targets.
+
+Both shared builds passed the published operation replay (79), advanced
+tests (19), races, independent oracles, interop, recovery and update matrix.
+Release hardening stress passed 10,000 inputs each for arrays, nested
+banks, JSON Lines and CSV. Only synthetic fixtures were used.
+
+Historical libraries were built from e7278a1, 6ff12c5, 24ce484 and d88ea14
+in schema order. Tests cover SQLite integrity and foreign keys, export
+equality, history, revision and scoring continuity, rollback rejection,
+schema 4 reopening, WAL snapshots, competing writers, damaged index pages,
+missing structures, malformed metadata, interrupted migration, backup and
+restore, precommit exits and cancellation checkpoints. Storage pressure
+was simulated using SQLite page limits and a capacity request. Permissions
+were tested with mode bits. No actual volume exhaustion, read-only mount,
+power-cut test, arbitrary VFS fault sweep, Windows or macOS run was made.
+
+For reproduction build the candidate with BUILD_SHARED_LIBS=ON and run
+`tests/interop.py` with the four historical libraries then the candidate.
+Run `tests/update.py` with candidate first then all four, and
+`tests/recovery.py` with candidate then schemas 1–3. The broader
+`tests/verify_candidate.sh` includes these commands. Run the installed
+consumer with `cmake -Dbuild=<build-dir> -Dconfig=Release -P tests/portable.cmake`.
+
+## Update benchmark
+
+Run `python3 -B tests/update_benchmark.py candidate.so schema3.so`.
+Each size uses a fresh process, batches of synthetic Unicode records with
+large IDs, one revision and schedule per 100 questions, and at least one
+ten-response examination per 10,000. Collections are added after migration
+because schema 3 has no study_set. Times below are wall milliseconds,
+including Python ABI overhead. Discovery and preflight average 100 calls,
+reopen averages ten. Other timings are single observations. History uses
+the explicit schema 4 verification path. Cancel measures the interval from
+the first positive page callback requesting cancellation to ABI return.
+
+| rows | capabilities | preflight | initialize | migration | reopen | history | backup | verify | restore | cancel |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.073 | 0.439 | 2.906 | 3.806 | 0.384 | 1.459 | 3.283 | 1.558 | 4.095 | 0.244 |
+| 1000 | 0.069 | 0.389 | 2.622 | 18.653 | 0.372 | 8.753 | 11.519 | 9.078 | 20.27 | 0.211 |
+| 10000 | 0.081 | 0.386 | 3.135 | 176.115 | 0.393 | 88.542 | 102.238 | 88.445 | 190.811 | 0.211 |
+| 50000 | 0.072 | 0.389 | 4.3 | 889.412 | 0.372 | 452.313 | 485.333 | 448.214 | 916.772 | 0.231 |
+| 100000 | 0.069 | 0.407 | 2.564 | 1786.289 | 0.375 | 891.54 | 990.909 | 899.661 | 1897.912 | 0.297 |
+
+| rows | growth | bytes | temp | rssKiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 16384 | 122880 | 0 | 25592 |
+| 1000 | 28672 | 409600 | 409600 | 25508 |
+| 10000 | 118784 | 3260416 | 3260416 | 27204 |
+| 50000 | 561152 | 16109568 | 16110592 | 27932 |
+| 100000 | 1179648 | 32415744 | 32416768 | 28048 |
+
+Growth is migration file growth in bytes. Bytes is the published SQLite
+file size excluding its manifest. Temp samples visible journal, WAL, SHM
+and staging files every 5 ms in the fixture directory. Short-lived files
+and external SQLite scratch storage can be missed. Zero means no sample
+caught the file. RSS is whole-process peak KiB including Python, historical
+library and fixture creation. Host load varied during the run. These
+measurements do not establish latency or space guarantees.
+
+# Historical refinement verification
 
 The tested engine and C/C++ tests are at 634caee4a510692139b229114ec0b164a6844369,
 built from f7ad1116af7680b9d96adba1ea81123f2bb32383. Later documentation
