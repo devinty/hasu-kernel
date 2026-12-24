@@ -2,6 +2,13 @@
 
 ## Unreleased · ABI 1 · schema 4
 
+### Workspace updates
+
+- Extend capability discovery with schema ranges, paths and recovery features.
+- Add workspace.preflight, workspace.migrate, workspace.verifyBackup and workspace.restore.
+- Verify legacy migrations transactionally and publish backup metadata.
+  Preserve the existing C header, status numbers and schema 4.
+
 ### Next-generation development branch
 
 - Compose bank filters and search scopes, compare exact keys and suggest lexical matches.

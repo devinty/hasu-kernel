@@ -27,6 +27,7 @@ lib="$root/Release-ON/libhasu_kernel.so"
 "$root/Release-ON/kernel_hardening" --stress
 python3 -B tests/evolution_model.py
 python3 -B tests/interop.py "$@" "$lib"
+python3 -B tests/update.py "$lib" "$@"
 python3 -B tests/recovery.py "$lib" "$1" "$2" "$3"
 cmake -G Ninja -S tests/embedded -B "$root/embedded" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Debug
 cmake --build "$root/embedded"

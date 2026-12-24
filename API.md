@@ -203,7 +203,7 @@ Call `kernel.capabilities` with `{}` on any open handle. Non-objects are
 invalid. This constant read has no progress callbacks. Example response
 
 ```json
-{"abi":1,"release":"0.1.0-alpha.1","schema":4,"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"attempt.history":1,"attempt.page":1,"blueprint.allocate":1,"blueprint.bounded":1,"concept.exact":1,"concept.link":1,"concept.list":1,"exam.checkpoint":1,"exam.complete":1,"exam.draw":1,"exam.drawPreview":1,"exam.finish":1,"exam.maximum":1,"exam.maximumPreview":1,"exam.open":1,"exam.practice":1,"exam.preview":1,"exam.result":1,"exam.resume":1,"exam.review":1,"exam.scoring":1,"exam.start":1,"exam.startPlan":1,"kernel.capabilities":1,"learning.analytics":1,"learning.breakdown":1,"learning.compare":1,"learning.equivalence":1,"learning.evidence":1,"learning.hierarchy":1,"learning.plan":1,"learning.recommend":1,"profile.list":1,"profile.save":1,"question.browse":1,"question.bulkApply":1,"question.bulkPreview":1,"question.bulkUndo":1,"question.delete":1,"question.detail":1,"question.duplicates":1,"question.export":1,"question.facets":1,"question.import":1,"question.inspectImport":1,"question.list":1,"question.page":1,"question.patch":1,"question.preview":1,"question.query":1,"question.restore":1,"question.revise":1,"question.revisions":1,"question.similar":1,"question.summaries":1,"review.due":1,"review.rate":1,"review.read":1,"review.record":1,"review.schedule":1,"review.workload":1,"study.create":1,"study.delete":1,"study.edit":1,"study.get":1,"study.list":1,"study.read":1,"study.remove":1,"study.replace":1,"study.save":1,"study.summary":1,"workspace.backup":1,"workspace.health":1,"workspace.inspect":1,"workspace.summary":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1","adaptive-v2","daily","incorrect","blank","unseen","ungraded","firstWrong","latestWrong","due","lowEvidence","balanced","confidentWrong"],"limits":{"page":1000,"searchBytes":4096,"exam":10000,"bulk":2000,"diagnostics":100,"inspectionBytes":67108864,"matchingGroups":128,"matchingRows":200000,"matchingEdges":1000000,"comparisonRows":500000,"similarityCandidates":4096,"study":10000,"healthFindings":1000},"optional":{"streamingImport":false,"persistentManualGrades":false,"unicodeFolding":true,"snapshotRevisionLookup":true}}
+{"abi":1,"release":"0.1.0-alpha.1","schema":4,"compatibility":{"minReadable":1,"maxReadable":4,"minWritable":4,"maxWritable":4,"migrationPaths":[[1,2,3,4],[2,3,4],[3,4]],"reversible":false,"requiredFlags":[],"readOnlyOpen":false,"backup":["sqlite-online","manifest-v1","integrity","cancel"],"recovery":["verify","restore-new-directory","transactional-migration"]},"groups":["kernel","workspace","question","profile","study","blueprint","exam","attempt","learning","review","concept"],"features":{"attempt.history":1,"attempt.page":1,"blueprint.allocate":1,"blueprint.bounded":1,"concept.exact":1,"concept.link":1,"concept.list":1,"exam.checkpoint":1,"exam.complete":1,"exam.draw":1,"exam.drawPreview":1,"exam.finish":1,"exam.maximum":1,"exam.maximumPreview":1,"exam.open":1,"exam.practice":1,"exam.preview":1,"exam.result":1,"exam.resume":1,"exam.review":1,"exam.scoring":1,"exam.start":1,"exam.startPlan":1,"kernel.capabilities":1,"learning.analytics":1,"learning.breakdown":1,"learning.compare":1,"learning.equivalence":1,"learning.evidence":1,"learning.hierarchy":1,"learning.plan":1,"learning.recommend":1,"profile.list":1,"profile.save":1,"question.browse":1,"question.bulkApply":1,"question.bulkPreview":1,"question.bulkUndo":1,"question.delete":1,"question.detail":1,"question.duplicates":1,"question.export":1,"question.facets":1,"question.import":1,"question.inspectImport":1,"question.list":1,"question.page":1,"question.patch":1,"question.preview":1,"question.query":1,"question.restore":1,"question.revise":1,"question.revisions":1,"question.similar":1,"question.summaries":1,"review.due":1,"review.rate":1,"review.read":1,"review.record":1,"review.schedule":1,"review.workload":1,"study.create":1,"study.delete":1,"study.edit":1,"study.get":1,"study.list":1,"study.read":1,"study.remove":1,"study.replace":1,"study.save":1,"study.summary":1,"workspace.backup":1,"workspace.health":1,"workspace.inspect":1,"workspace.summary":1,"workspace.preflight":1,"workspace.verifyBackup":1,"workspace.restore":1,"workspace.migrate":1},"formats":["json","jsonl","csv"],"types":["choice","truefalse","fill","numerical","descriptive"],"selection":["greedy","adaptive","seeded","maximum-v1","adaptive-v2","daily","incorrect","blank","unseen","ungraded","firstWrong","latestWrong","due","lowEvidence","balanced","confidentWrong"],"limits":{"page":1000,"searchBytes":4096,"exam":10000,"bulk":2000,"diagnostics":100,"inspectionBytes":67108864,"matchingGroups":128,"matchingRows":200000,"matchingEdges":1000000,"comparisonRows":500000,"similarityCandidates":4096,"study":10000,"healthFindings":1000},"optional":{"streamingImport":false,"persistentManualGrades":false,"unicodeFolding":true,"snapshotRevisionLookup":true}}
 ```
 
 Features map operation names to supported contract versions for negotiation.
@@ -532,3 +532,37 @@ Target prompt maximum is 16384 UTF-8 bytes. Longer candidates are skipped
 and counted. Choices and raw resolved key differences are flags only.
 Numbers and negation remain tokens. A high score can still indicate
 opposite meanings. No suggestions enter grouping or grading.
+
+## Update operations on ABI 1
+
+Use a separate `:memory:` handle and pass an ordinary UTF-8 filesystem path.
+No new C symbols or statuses are needed. Read the `compatibility` object from
+`kernel.capabilities` and check individual `features` before calling.
+Callers retain callback/context storage until synchronous return. Release
+each returned response or error once with `hasu_free`. Never reenter from
+a callback. All operations use separate SQLite connections to the path.
+
+| Operation | Request fields | Successful result |
+| --- | --- | --- |
+| workspace.preflight | path, optional deep boolean, requiredFlags array, requiredBytes unsigned integer, previous object with minReadable and maxReadable | [Decision](COMPATIBILITY.md) including status, schema, targetSchema, canOpen, newWorkspace, requiresMigration, reversible and backup |
+| workspace.migrate | path | [Committed migration report](MIGRATION.md) |
+| workspace.backup | path, directory, optional diagnostics boolean | schema and requiresMigration as before |
+| workspace.verifyBackup | path to published workspace.sqlite | schema, requiresMigration, verified, records and metadata |
+| workspace.restore | same path and a new directory | same verification fields describing the backup, after destination verification and publication |
+
+A successful preflight call delivers a **decision**, including negative
+decisions. Only Compatible permits immediate normal open. A nonzero C
+status never delivers a response. Existing codes are OK 0, INVALID 1,
+STORAGE 2, CANCELLED 3, NOT_FOUND 4, INTERNAL 5, CONFLICT 6.
+For migrate, verifyBackup, restore and backup with diagnostics enabled,
+storage, cancellation and conflict errors carry JSON in the optional error
+buffer. Read status, reason, recovery and optional primary sqliteCode.
+Possible statuses include Cancelled, Conflict, VerificationFailed,
+WorkspaceBusy, InsufficientStorage, ReadOnly, CorruptedWorkspace,
+InvalidWorkspace and Unknown. Handle unavailable error buffers and
+plain text for input, allocation or other boundary failures. Use the C
+code first. Treat human-readable reason text as unstable.
+
+Callbacks may report (0,0) during scans, including after page progress.
+Only return from the call establishes completion. See [backup](BACKUP.md)
+and the [executable examples](examples.jsonl).

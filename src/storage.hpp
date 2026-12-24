@@ -10,7 +10,33 @@ struct hasu_workspace {
 };
 
 namespace hasu {
+struct SqlFailure : Failure {
+    int code;
+    SqlFailure(int code, const char *message) : Failure(HASU_STORAGE, message), code(code & 255) {}
+};
 void check(sqlite3 *, int);
+void exec(sqlite3 *, const char *);
+void connect(hasu_workspace &, const char *, int);
+void initialize(sqlite3 *, Json *report = nullptr, const Progress &progress = {});
+Json maintenance(std::string_view, const Json &, const Progress &);
+
+class Transaction {
+    sqlite3 *db;
+    bool active = true;
+public:
+    Transaction(sqlite3 *db, bool write) : db(db) { exec(db, write ? "BEGIN IMMEDIATE" : "BEGIN"); }
+    Transaction(const Transaction &) = delete;
+    Transaction &operator=(const Transaction &) = delete;
+    ~Transaction() {
+        if (active)
+            sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    void commit() {
+        exec(db, "COMMIT");
+        active = false;
+    }
+};
+
 Json stored_json(const char *, int);
 void check_snapshot(const Json &);
 void check_lengths(const Json &, const Json &, const Json &);

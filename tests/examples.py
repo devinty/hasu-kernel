@@ -91,6 +91,10 @@ def exercise(h):
     send("workspace.health")
     send("workspace.inspect",path="bank.sqlite")
     send("workspace.backup",path="bank.sqlite",directory="backup")
+    send("workspace.preflight",path="bank.sqlite")
+    send("workspace.verifyBackup",path="backup/workspace.sqlite")
+    send("workspace.restore",path="backup/workspace.sqlite",directory="restored")
+    send("workspace.migrate",path="restored/workspace.sqlite")
     assert set(caps["features"]) == {x["operation"] for x in records}
     assert all(v == 1 for v in caps["features"].values())
 
@@ -99,7 +103,7 @@ def normalized(value):
     if isinstance(value,list):
         return list(map(normalized,value))
     if isinstance(value,dict):
-        return {k:("*" if k in ("token","completedAt") else normalized(v)) for k,v in value.items()}
+        return {k:("*" if k in ("token","completedAt","createdMs","bytes") else normalized(v)) for k,v in value.items()}
     return value
 
 
